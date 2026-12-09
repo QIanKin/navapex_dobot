@@ -2,15 +2,11 @@
 <package format="3">
   <name>fast_lio2_bridge</name>
   <version>0.0.1</version>
-  <description>Rover X1 EDU Livox point cloud bridge for FAST-LIO2.</description>
+  <description>Dobot Release driver and FAST-LIO2 launch files for Rover X1 EDU.</description>
   <maintainer email="robot@example.com">Navapex</maintainer>
   <license>UNLICENSED</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <depend>rclcpp</depend>
-  <depend>custom_msg</depend>
-  <depend>livox_ros_driver2</depend>
-
   <export>
     <build_type>ament_cmake</build_type>
   </export>
@@ -18,4 +14,6 @@
   <exec_depend>fast_lio</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>livox_lidar_node</exec_depend>
+  <exec_depend>rviz2</exec_depend>
 </package>

@@ -16,12 +16,19 @@ def generate_launch_description():
             description='Saved PCD. Defaults to localization/map/map.pcd in the source checkout.',
         ),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument(
+            'start_lidar', default_value='true',
+            description='Start the Dobot Release MID-360S driver.',
+        ),
+        DeclareLaunchArgument('rviz', default_value='true', description='Start RViz on this machine.'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(rover_launch),
             launch_arguments={
                 'localization_mode': 'true',
                 'map_file_path': LaunchConfiguration('map_file_path'),
                 'use_sim_time': LaunchConfiguration('use_sim_time'),
+                'start_lidar': LaunchConfiguration('start_lidar'),
+                'rviz': LaunchConfiguration('rviz'),
             }.items(),
         ),
     ])

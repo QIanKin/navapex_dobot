@@ -1,9 +1,5 @@
 #include "rover_x1_control/rover_client.hpp"
-
 #include "robot_client.h"
-
-#include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <vector>
 
@@ -12,6 +8,7 @@ namespace rover_x1_control {
 RoverClient::RoverClient(const std::string& address)
             : client_(std::make_unique<robot::Client>(address))
 {
+
 }
 
 RoverClient::~RoverClient() = default;
@@ -23,6 +20,9 @@ bool RoverClient::get_state(RobotState& state) const
         return false;
     }
     const auto& body = response.robot_state();
+    if (body.vel_body_size() < 2 || body.omega_body_size() < 3) {
+        return false;
+    }
     const RobotState measured{body.vel_body(0), body.vel_body(1), body.omega_body(2)};
     if (!finite_velocity(measured.vx, measured.vy, measured.wz)) {
         return false;
@@ -33,13 +33,8 @@ bool RoverClient::get_state(RobotState& state) const
 
 bool RoverClient::send_velocity(float vx, float vy, float wz, float duration_s)
 {
-    if (!finite_velocity(vx, vy, wz) || !std::isfinite(duration_s) || duration_s <= 0.0f) {
-        return false;
-    }
-
-    // 加锁防止多线程并发调用
-    const std::unique_lock<std::mutex> lock(motion_mutex_, std::try_to_lock);
-    if (!lock) {
+    if (!navigation_prepared_ || !finite_velocity(vx, vy, wz) ||
+        !std::isfinite(duration_s) || duration_s <= 0.0f) {
         return false;
     }
 
@@ -53,43 +48,40 @@ bool RoverClient::send_velocity(float vx, float vy, float wz, float duration_s)
 
 bool RoverClient::prepare_for_navigation()
 {
-    const std::unique_lock<std::mutex> lock(motion_mutex_, std::try_to_lock);
-    if (!lock) {
+    navigation_prepared_ = false;
+    if(!client_->is_quad_wheel()){
+        return false;
+    }
+    navigation_prepared_ = client_->wheel_loco(false);
+    return navigation_prepared_;
+}
+
+bool RoverClient::stop_navigation()
+{
+    if (!navigation_prepared_) {
         return false;
     }
 
-    const auto current = client_->get_state();
-    if (!current.success()) {
-        return false;
+    int stop_steps = 0;
+    RobotState measured;
+    while (get_state(measured)) 
+    {
+        if (std::hypot(measured.vx, measured.vy) <= 0.1 && std::abs(measured.wz) <= 0.1) {
+            navigation_prepared_ = false;
+            return client_->ready(false);
+        }
+        if (stop_steps == 20 || !send_velocity(0.0f, 0.0f, 0.0f, 0.1)) {
+            break;
+        }
+        ++stop_steps;
     }
-
-    const auto mode = lowercase_state(current.current_state());
-    if (mode == "wheel_loco") {
-        return true;
-    }
-    if (mode != "ready" && mode != "stand_down" && mode != "drift") {
-        return false;
-    }
-
-    if (!client_->wheel_loco(false)) {
-        return false;
-    }
-
-    const auto after = client_->get_state();
-    return after.success() && lowercase_state(after.current_state()) == "wheel_loco";
+    navigation_prepared_ = false;
+    return false;
 }
 
 bool RoverClient::finite_velocity(float vx, float vy, float wz)
 {
     return std::isfinite(vx) && std::isfinite(vy) && std::isfinite(wz);
-}
-
-std::string RoverClient::lowercase_state(std::string state)
-{
-    std::transform(state.begin(), state.end(), state.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return state;
 }
 
 }  // namespace rover_x1_control

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <mutex>
 #include <string>
 
 namespace robot {
@@ -23,14 +22,13 @@ public:
 
     bool get_state(RobotState& state) const;
     bool send_velocity(float vx, float vy, float wz, float duration_s);
-    bool prepare_for_navigation();
+    bool prepare_for_navigation();  //检查机型并切换到wheel_loco
+    bool stop_navigation();         //循环0速直到速度接近0 
 
 private:
     std::unique_ptr<robot::Client> client_;
-    std::mutex motion_mutex_;
-
+    bool navigation_prepared_ = false;
     static bool finite_velocity(float vx, float vy, float wz);
-    static std::string lowercase_state(std::string state);
 };
 
 }  // namespace rover_x1_control

@@ -27,7 +27,7 @@ ros2 pkg prefix livox_lidar_node
 ros2 pkg prefix custom_msg
 rosdep install --from-paths localization/FAST_LIO localization/fast_lio2_bridge --ignore-src --rosdistro humble -y
 
-MAKEFLAGS=-j1 colcon build --base-paths localization/FAST_LIO localization/fast_lio2_bridge \
+PYTHONNOUSERSITE=1 MAKEFLAGS=-j1 colcon build --base-paths localization/FAST_LIO localization/fast_lio2_bridge \
   --packages-select fast_lio fast_lio2_bridge --executor sequential --symlink-install \
   --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3
 ```

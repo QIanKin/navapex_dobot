@@ -39,7 +39,7 @@ def generate_launch_description():
             'start_lidar', default_value='true',
             description='Start the Dobot Release MID-360S driver.',
         ),
-        DeclareLaunchArgument('rviz', default_value='true', description='Start RViz on this machine.'),
+        DeclareLaunchArgument('rviz', default_value='false', description='Start RViz on this machine.'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(lidar_launch),
             condition=IfCondition(LaunchConfiguration('start_lidar')),

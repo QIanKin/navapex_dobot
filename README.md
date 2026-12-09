@@ -43,7 +43,7 @@ export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 ## 3. 建图、保存和定位
 
-先让机器人静置初始化，再启动建图和移动机器人。以下 launch 默认同时启动越疆 MID-360S 和 RViz。普通 SSH 终端执行时加 `rviz:=false`，在电脑上单独开 RViz。
+先让机器人静置初始化，再启动建图和移动机器人。以下 launch 默认启动越疆 MID-360S，RViz 默认关闭。通过普通 SSH 启动背包上的节点，在电脑上单独打开 RViz。
 
 ```bash
 ros2 launch fast_lio2_bridge rover_mapping.launch.py
@@ -75,14 +75,14 @@ ros2 topic echo /localization/status --qos-durability transient_local
 
 ## 4. 在电脑上看 RViz
 
-通过 SSH 转发窗口时，从有桌面的电脑连接背包。登录后加载第 2 节的环境，再跑第 3 节的 launch。
+通过 SSH 转发窗口时，从有桌面的电脑连接背包。登录后加载第 2 节的环境，再跑第 3 节的 launch 并加上 `rviz:=true`。
 
 ```bash
 ssh -Y robot@192.168.0.196
 printenv DISPLAY
 ```
 
-也可以在背包启动时加 `rviz:=false`，在同一网络上的电脑打开 RViz。定位时把命令末尾的 `camera_init` 改为 `map`。
+背包使用默认参数启动时，在同一网络上的电脑打开 RViz。定位时把命令末尾的 `camera_init` 改为 `map`。
 
 ```bash
 source /opt/ros/humble/setup.bash

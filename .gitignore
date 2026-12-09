@@ -1,2 +1,6 @@
 /tmp/
 /localization/map/map.pcd
+__pycache__/
+build/
+install/
+log/

@@ -30,12 +30,12 @@ source /opt/ros/humble/setup.bash
 source /home/robot/robot_controller_release/ros2_packages/setup.bash
 source install/setup.bash
 
-PYTHONNOUSERSITE=1 PATH="/usr/bin:$PATH" /usr/bin/colcon build \
+PYTHONNOUSERSITE=1 PATH="/usr/bin:$PATH" /usr/bin/colcon \
+  --log-base /tmp/navapex-planning-log build \
   --base-paths planning/schedule/scheduler planning/local_planner/ros2 \
   --packages-up-to navapex_local_planner_ros \
   --executor sequential --symlink-install \
   --build-base /tmp/navapex-planning-build \
-  --log-base /tmp/navapex-planning-log \
   --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 \
   -DPYTHON_EXECUTABLE=/usr/bin/python3 -DCMAKE_BUILD_TYPE=Release
 source install/local_setup.bash
@@ -64,7 +64,7 @@ source /home/robot/robot_controller_release/ros2_packages/setup.bash
 source install/local_setup.bash
 
 ros2 launch navapex_local_planner_ros navapex_navigation.launch.py \
-  map_file_path:="$PWD/tmp/local_rviz/map.pcd" \
+  map_file_path:="$PWD/localization/map/map.pcd" \
   robot_address:=192.168.5.2:50051 \
   pose_z_offset:=0.49 obstacle_height:=0.20 \
   trajectory_visualization_period:=0.1

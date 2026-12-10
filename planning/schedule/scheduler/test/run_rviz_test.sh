@@ -36,6 +36,7 @@ trap 'exit 143' TERM
 
 "$scheduler" --ros-args \
     -p "map_dir:=$map_dir" -p pose_topic:=/schedule/test/pose \
+    -p pose_child_frame:=base_link \
     -p goal_topic:=/schedule/test/goal -p pose_z_offset:=0.0 -p project_goal_to_floor:=true &
 pids+=("$!")
 /usr/bin/python3 "$map_viewer" --map-dir "$map_dir" --preview-voxel 0.10 &

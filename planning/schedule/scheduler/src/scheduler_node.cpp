@@ -19,6 +19,7 @@
 #include "schedule_scheduler/msg/route_plan.hpp"
 #include "std_msgs/msg/u_int8.hpp"
 #include "tf2/exceptions.h"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "yaml-cpp/yaml.h"
@@ -110,6 +111,7 @@ public:
     const auto goal_topic = declare_parameter<std::string>("goal_topic", "/goal_pose");
     const auto goal_id_topic = declare_parameter<std::string>("goal_id_topic", "/schedule/goal_id");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
+    pose_child_frame_ = declare_parameter<std::string>("pose_child_frame", "body");
     const double radius = declare_parameter("robot_radius", std::hypot(0.45, 0.25));
     pose_z_offset_ = declare_parameter("pose_z_offset", 0.49);
     project_goal_to_floor_ = declare_parameter("project_goal_to_floor", false);
@@ -124,8 +126,8 @@ public:
         throw std::invalid_argument("radius, tolerances and max_pose_age must be positive");
       }
     }
-    if (base_frame_.empty() || !std::isfinite(pose_z_offset_)) {
-      throw std::invalid_argument("invalid base_frame or pose_z_offset");
+    if (base_frame_.empty() || pose_child_frame_.empty() || !std::isfinite(pose_z_offset_)) {
+      throw std::invalid_argument("invalid base_frame, pose_child_frame or pose_z_offset");
     }
     planner_ = std::make_unique<RoutePlanner>(directory, radius, floor_z_tolerance,
       stair_lateral_tolerance, stair_z_tolerance);
@@ -154,20 +156,22 @@ private:
 
   void on_pose(const PoseStamped & message)
   {
-    if (message.header.frame_id != planner_->frame()) {
+    if (message.header.frame_id != planner_->frame() || !read_pose(message, 0.0)) {
       pose_.reset();
       return;
     }
 
     try {
-      const auto transform = tf_buffer_.lookupTransform(
-        planner_->frame(), base_frame_, rclcpp::Time(message.header.stamp));
-      const auto & position = transform.transform.translation;
-      PoseStamped base_pose;
-      base_pose.pose.position.x = position.x;
-      base_pose.pose.position.y = position.y;
-      base_pose.pose.position.z = position.z;
-      base_pose.pose.orientation = transform.transform.rotation;
+      PoseStamped base_pose = message;
+      if (pose_child_frame_ != base_frame_) {
+        // The localization message already contains map_from_body at this stamp.
+        const auto extrinsic = tf_buffer_.lookupTransform(
+          pose_child_frame_, base_frame_, rclcpp::Time(message.header.stamp));
+        tf2::Transform map_from_body, body_from_base;
+        tf2::fromMsg(message.pose, map_from_body);
+        tf2::fromMsg(extrinsic.transform, body_from_base);
+        tf2::toMsg(map_from_body * body_from_base, base_pose.pose);
+      }
       const auto pose = read_pose(base_pose, pose_z_offset_);
       if (!pose) {
         pose_.reset();
@@ -179,8 +183,8 @@ private:
     } catch (const tf2::TransformException & error) {
       pose_.reset();
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-        "Cannot get %s pose in %s at localization timestamp: %s",
-        base_frame_.c_str(), planner_->frame().c_str(), error.what());
+        "Cannot transform localization pose from %s to %s: %s",
+        pose_child_frame_.c_str(), base_frame_.c_str(), error.what());
     }
   }
 
@@ -269,7 +273,7 @@ private:
   std::optional<Pose> pose_, goal_;
   Clock::time_point pose_received_;
   double pose_z_offset_, max_pose_age_;
-  std::string base_frame_;
+  std::string base_frame_, pose_child_frame_;
   bool project_goal_to_floor_;
   bool waiting_for_pose_{false};
   std::string plan_id_;

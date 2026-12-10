@@ -13,6 +13,7 @@ find_package(nav_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(tf2 REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(yaml_cpp_vendor REQUIRED)
 find_package(yaml-cpp REQUIRED)
@@ -41,7 +42,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 add_executable(scheduler src/scheduler_node.cpp src/route.cpp src/grid.cpp)
 target_compile_features(scheduler PRIVATE cxx_std_17)
 target_compile_options(scheduler PRIVATE -Wall -Wextra -Wpedantic)
-ament_target_dependencies(scheduler ament_index_cpp geometry_msgs nav2_map_server nav_msgs rclcpp std_msgs tf2 tf2_ros)
+ament_target_dependencies(scheduler
+  ament_index_cpp geometry_msgs nav2_map_server nav_msgs rclcpp std_msgs tf2 tf2_geometry_msgs tf2_ros)
 rosidl_get_typesupport_target(typesupport ${PROJECT_NAME} "rosidl_typesupport_cpp")
 target_link_libraries(scheduler yaml-cpp "${typesupport}")
 

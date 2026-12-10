@@ -37,6 +37,10 @@ struct OptimizerInput
     // Optional yaw seed parallel to seed_path. Empty means infer yaw from path tangents.
     std::vector<double> seed_yaws;
     std::shared_ptr<const esdf::EsdfMap2D> esdf;
+    // Optional positive duration per piece, including the piece from the last seed point to the goal.
+    std::vector<double> seed_durations;
+    bool touches_goal = true;
+    double min_validation_duration = 0.0;
 };
 
 struct TrajectorySample

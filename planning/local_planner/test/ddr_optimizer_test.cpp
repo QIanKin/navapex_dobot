@@ -60,7 +60,8 @@ int main()
     passed &= check_path("Route beyond lookahead", {{{0.0, 0.0}, 0.0}, {{3.0, 0.0}, 0.0}}, true);
     passed &= check_path("Curved route",
         {{{0.0, 0.0}, 0.0}, {{0.5, 0.1}, 0.4}, {{1.1, 0.45}, 0.55}}, true);
-    passed &= check_path("Start above the speed limit", straight, false, 0.60);
+    passed &= check_path("Start within the speed tolerance", straight, true, 0.60);
+    passed &= check_path("Start above the validation limit", straight, false, 0.75);
 
     planner::traj_opt::OptimizerInterface optimizer;
     planner::traj_opt::OptimizerInput input;

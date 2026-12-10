@@ -55,6 +55,18 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
         params.collision_soft_scale = v.value("soft_scale", params.collision_soft_scale);
         params.penalty_smoothing = v.value("penalty_smoothing", params.penalty_smoothing);
     }
+    if (json.contains("validation"))
+    {
+        const auto &v = json.at("validation");
+        params.velocity_tolerance = v.value("velocity_tolerance", params.velocity_tolerance);
+        params.acceleration_tolerance = v.value("acceleration_tolerance", params.acceleration_tolerance);
+        params.angular_velocity_tolerance = v.value(
+            "angular_velocity_tolerance", params.angular_velocity_tolerance);
+        params.angular_acceleration_tolerance = v.value(
+            "angular_acceleration_tolerance", params.angular_acceleration_tolerance);
+        params.centripetal_acceleration_tolerance = v.value(
+            "centripetal_acceleration_tolerance", params.centripetal_acceleration_tolerance);
+    }
     if (json.contains("optimization"))
     {
         const auto &v = json.at("optimization");
@@ -90,7 +102,10 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
         params.weight_angular_velocity, params.weight_angular_acceleration,
         params.weight_centripetal_acceleration, params.collision_clearance,
         params.collision_soft_clearance, params.collision_soft_scale,
-        params.penalty_smoothing, params.dynamic_penalty_smoothing};
+        params.penalty_smoothing, params.dynamic_penalty_smoothing,
+        params.velocity_tolerance, params.acceleration_tolerance,
+        params.angular_velocity_tolerance, params.angular_acceleration_tolerance,
+        params.centripetal_acceleration_tolerance};
     for (double value : nonnegative)
         if (!std::isfinite(value) || value < 0.0)
             throw std::invalid_argument("Optimizer weights and clearances must be finite and nonnegative");

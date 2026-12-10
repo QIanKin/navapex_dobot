@@ -39,6 +39,12 @@ struct OptimizerParams
     double penalty_smoothing = 0.02;
     double dynamic_penalty_smoothing = 0.002;
 
+    double velocity_tolerance = 0.20;
+    double acceleration_tolerance = 0.50;
+    double angular_velocity_tolerance = 0.50;
+    double angular_acceleration_tolerance = 0.50;
+    double centripetal_acceleration_tolerance = 0.20;
+
     int min_pieces = 2;
     int max_pieces = 12;
     int integration_intervals = 12;

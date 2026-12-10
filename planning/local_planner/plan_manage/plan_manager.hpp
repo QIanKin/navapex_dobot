@@ -90,24 +90,30 @@ private:
     struct SearchPath
     {
         std::vector<Eigen::Vector2d> points;
-        std::vector<double> yaws;
         std::string failure;
     };
 
-    void updateProgress(const Eigen::Vector2d &position);
+    struct Seed
+    {
+        std::vector<Eigen::Vector2d> points;
+        std::vector<double> yaws;
+        std::vector<double> durations;
+    };
+
     double findAimDistance(const Eigen::Vector2d &position) const;
     Eigen::Vector2d pathPoint(double distance) const;
     double pathTangentYaw(double distance, double fallback_yaw) const;
-    std::vector<Eigen::Vector2d> makeWarmStartPath(const PlanarRobotState &state,
-                                                   double aim_distance,
-                                                   std::vector<double> &yaws) const;
+    int seedPieceCount(double distance) const;
+    Seed makeWarmStartSeed(const PlanarRobotState &state, double aim_distance,
+                           double elapsed) const;
+    Seed makeColdStartSeed(const std::vector<Eigen::Vector2d> &route, double start_yaw,
+                           double &aim_yaw) const;
     SearchPath searchLocalPath(const Eigen::Vector2d &start, const Eigen::Vector2d &goal,
                                bool allow_goal_relaxation) const;
     traj_opt::OptimizerResult optimizeToAim(const PlanarRobotState &state,
                                            const traj_opt::Pose2D &aim,
                                            bool touches_goal,
-                                           const std::vector<Eigen::Vector2d> &seed_path,
-                                           const std::vector<double> &seed_yaws);
+                                           Seed seed);
     static double wrapAngle(double angle);
     static double unwrapAngle(double angle, double reference);
 
@@ -121,7 +127,6 @@ private:
     std::vector<double> path_lengths_;
     traj_opt::DDRTrajectory previous_trajectory_;
     std::int64_t previous_start_nanoseconds_ = 0;
-    double progress_distance_ = 0.0;
     double previous_aim_distance_ = 0.0;
     double alignment_yaw_ = 0.0;
     double goal_yaw_ = 0.0;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <sstream>
 #include <utility>
 
 namespace navapex::local_planner::traj_opt::ddr
@@ -507,6 +508,7 @@ PreparedSeed prepareSeed(const OptimizerInput &input,
 {
     PreparedSeed seed;
     seed.has_yaws = !input.seed_yaws.empty();
+    const bool timed_seed = !input.seed_durations.empty();
     seed.points.reserve(input.seed_path.size() + 2);
     seed.yaws.reserve(input.seed_path.size() + 2);
     seed.points.push_back(input.start.pose.position);
@@ -514,25 +516,31 @@ PreparedSeed prepareSeed(const OptimizerInput &input,
     for (std::size_t i = 0; i < input.seed_path.size(); ++i)
     {
         const Eigen::Vector2d &point = input.seed_path[i];
-        if (point.allFinite() && (point - seed.points.back()).norm() > 1e-4 &&
-            (point - input.goal.pose.position).norm() > 1e-4)
+        if (timed_seed || (point.allFinite() && (point - seed.points.back()).norm() > 1e-4 &&
+            (point - input.goal.pose.position).norm() > 1e-4))
         {
             seed.points.push_back(point);
             seed.yaws.push_back(seed.has_yaws ? unwrap(input.seed_yaws[i], seed.yaws.back()) :
                                                seed.yaws.back());
         }
     }
-    if ((input.goal.pose.position - seed.points.back()).norm() > 1e-4)
+    if (timed_seed || (input.goal.pose.position - seed.points.back()).norm() > 1e-4)
     {
         seed.points.push_back(input.goal.pose.position);
         seed.yaws.push_back(unwrap(input.goal.pose.yaw, seed.yaws.back()));
+    }
+
+    const int path_pieces = static_cast<int>(seed.points.size()) - 1;
+    if (timed_seed)
+    {
+        pieces = path_pieces;
+        return seed;
     }
 
     std::vector<double> cumulative(seed.points.size(), 0.0);
     for (std::size_t i = 1; i < seed.points.size(); ++i)
         cumulative[i] = cumulative[i - 1] + (seed.points[i] - seed.points[i - 1]).norm();
 
-    const int path_pieces = static_cast<int>(seed.points.size()) - 1;
     const int distance_pieces = cumulative.back() > 0.0 ?
         static_cast<int>(std::ceil(cumulative.back() / params.seed_piece_length)) : 0;
     const int desired_pieces = std::max(path_pieces, distance_pieces);
@@ -634,8 +642,9 @@ Eigen::VectorXd initialVariables(SolveContext &context, const OptimizerInput &in
     {
         const double distance = (path[piece + 1] - path[piece]).norm();
         const double yaw_change = std::abs(yaws[piece + 1] - yaws[piece]);
-        const double duration = std::max(distance / preferred_speed,
-                                         yaw_change / limits.max_angular_velocity);
+        const double duration = input.seed_durations.empty() ?
+            std::max(distance / preferred_speed, yaw_change / limits.max_angular_velocity) :
+            input.seed_durations[piece];
         const double minimum = context.params.min_piece_duration;
         variables[context.timeVariableIndex() + piece] =
             virtualTime(std::max(0.5 * minimum, duration - minimum));
@@ -647,22 +656,46 @@ enum class Validation
 {
     Valid,
     Collision,
-    DynamicInfeasible
+    DynamicInfeasible,
+    NumericalFailure
 };
 
 Validation validateTrajectory(const poly_traj::Trajectory<2> &sigma,
                               const OptimizerInput &input,
                               const OptimizerParams &params,
                               const robot_model::RectangleModel &robot,
-                              double &endpoint_error)
+                              double &endpoint_error, std::string &failure)
 {
     const auto &limits = robot.limits();
+    const auto durations = sigma.getDurations();
     const double total_duration = sigma.getTotalDuration();
+    if (!std::isfinite(total_duration) || total_duration <= 0.0)
+    {
+        failure = "Trajectory duration is not finite and positive";
+        return Validation::NumericalFailure;
+    }
+    double check_duration = total_duration;
+    if (!input.touches_goal)
+    {
+        const int samples = sigma.getPieceNum() * params.integration_intervals;
+        const int end = samples - (samples - 1) / 2;
+        const int piece = end / params.integration_intervals;
+        const double fraction = static_cast<double>(end % params.integration_intervals) /
+            params.integration_intervals;
+        check_duration = std::clamp(durations.head(piece).sum() + durations[piece] * fraction,
+                                    std::min(input.min_validation_duration, total_duration),
+                                    total_duration);
+    }
+    double circle_offset = 0.0;
+    for (const auto &center : robot.circleCenters())
+        circle_offset = std::max(circle_offset, center.norm());
     const double footprint_speed = std::max(std::abs(limits.min_linear_velocity),
-        limits.max_linear_velocity) + robot.circleRadius() * limits.max_angular_velocity;
+        limits.max_linear_velocity) + params.velocity_tolerance +
+        circle_offset * (limits.max_angular_velocity + params.angular_velocity_tolerance);
     const double esdf_step = input.esdf->resolution() /
         (2.0 * std::max(footprint_speed, 1e-3));
-    const double step = std::min(params.collision_sample_step, esdf_step);
+    const double step = std::min({params.collision_sample_step, esdf_step,
+                                 durations.minCoeff() / params.integration_intervals / 1.5});
     Eigen::Vector2d position = input.start.pose.position;
 
     auto flowAt = [&sigma](double time) -> Eigen::Vector2d {
@@ -674,24 +707,70 @@ Validation validateTrajectory(const poly_traj::Trajectory<2> &sigma,
     double time = 0.0;
     for (;;)
     {
-        const Eigen::Vector2d state = sigma.getPos(time);
-        const Eigen::Vector2d velocity = sigma.getVel(time);
-        const Eigen::Vector2d acceleration = sigma.getAcc(time);
-        const double v = velocity.y();
-        const double omega = velocity.x();
-        if (v < limits.min_linear_velocity - 1e-3 || v > limits.max_linear_velocity + 1e-3 ||
-            std::abs(acceleration.y()) > limits.max_linear_acceleration + 1e-3 ||
-            std::abs(omega) > limits.max_angular_velocity + 1e-3 ||
-            std::abs(acceleration.x()) > limits.max_angular_acceleration + 1e-3 ||
-            std::abs(v * omega) > limits.max_centripetal_acceleration + 1e-3)
-            return Validation::DynamicInfeasible;
+        if (time <= check_duration)
+        {
+            const double yaw = sigma.getPos(time).x();
+            const Eigen::Vector2d velocity = sigma.getVel(time);
+            const Eigen::Vector2d acceleration = sigma.getAcc(time);
+            struct Limit
+            {
+                const char *name;
+                double value;
+                double lower;
+                double upper;
+            };
+            const std::array<Limit, 5> checks{{
+                {"v [m/s]", velocity.y(),
+                 limits.min_linear_velocity - params.velocity_tolerance,
+                 limits.max_linear_velocity + params.velocity_tolerance},
+                {"omega [rad/s]", std::abs(velocity.x()), 0.0,
+                 limits.max_angular_velocity + params.angular_velocity_tolerance},
+                {"a [m/s^2]", std::abs(acceleration.y()), 0.0,
+                 limits.max_linear_acceleration + params.acceleration_tolerance},
+                {"alpha [rad/s^2]", std::abs(acceleration.x()), 0.0,
+                 limits.max_angular_acceleration + params.angular_acceleration_tolerance},
+                {"v*omega [m/s^2]", std::abs(velocity.y() * velocity.x()), 0.0,
+                 limits.max_centripetal_acceleration + params.centripetal_acceleration_tolerance}
+            }};
+            for (const auto &check : checks)
+            {
+                if (std::isfinite(check.value) && check.value >= check.lower && check.value <= check.upper)
+                    continue;
+                std::ostringstream message;
+                message << "Trajectory exceeds a differential-drive limit at t=" << time
+                        << "/" << check_duration << " s, " << check.name << "=" << check.value
+                        << " outside [" << check.lower << ", " << check.upper << "]";
+                failure = message.str();
+                return Validation::DynamicInfeasible;
+            }
 
-        if (robot.clearance(position, state.x(), *input.esdf).distance < 0.0)
-            return Validation::Collision;
+            if (!position.allFinite() || !std::isfinite(yaw))
+            {
+                failure = "Trajectory pose became non-finite during validation";
+                return Validation::NumericalFailure;
+            }
+            const auto clearance = robot.clearance(position, yaw, *input.esdf);
+            if (clearance.distance < 0.0)
+            {
+                std::ostringstream message;
+                message << "Trajectory intersects ESDF at t=" << time << "/" << check_duration
+                        << " s, " << input.frame_id << " base_link xy=(" << position.x()
+                        << ", " << position.y() << "), yaw=" << yaw << ", circle="
+                        << clearance.nearest_circle << ", clearance=" << clearance.distance << " m";
+                failure = message.str();
+                return Validation::Collision;
+            }
+        }
         if (time >= total_duration)
             break;
 
-        const double next_time = std::min(time + step, total_duration);
+        const double next_time = std::min(time + step,
+            time < check_duration ? check_duration : total_duration);
+        if (next_time <= time)
+        {
+            failure = "Trajectory validation time step stalled";
+            return Validation::NumericalFailure;
+        }
         const double dt = next_time - time;
         const Eigen::Vector2d midpoint_flow = flowAt(0.5 * (time + next_time));
         position += dt / 6.0 * (flowAt(time) + 4.0 * midpoint_flow + flowAt(next_time));
@@ -719,12 +798,26 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
         !std::isfinite(input.start.linear_acceleration) || !std::isfinite(input.start.angular_acceleration) ||
         !std::isfinite(input.goal.linear_velocity) || !std::isfinite(input.goal.angular_velocity) ||
         !std::isfinite(input.goal.linear_acceleration) || !std::isfinite(input.goal.angular_acceleration) ||
+        !std::isfinite(input.min_validation_duration) || input.min_validation_duration < 0.0 ||
         (!input.seed_yaws.empty() && input.seed_yaws.size() != input.seed_path.size()) ||
         !std::all_of(input.seed_yaws.begin(), input.seed_yaws.end(),
                      [](double yaw) {return std::isfinite(yaw);}))
     {
         result.status = OptimizationStatus::InvalidInput;
         result.message = "Input states and ESDF must be finite and use the same frame";
+        return result;
+    }
+    const auto piece_count = input.seed_durations.size();
+    if (piece_count != 0 &&
+        (piece_count - 1 != input.seed_path.size() ||
+         piece_count < static_cast<std::size_t>(params_.min_pieces) ||
+         piece_count > static_cast<std::size_t>(params_.max_pieces) ||
+         !std::all_of(input.seed_durations.begin(), input.seed_durations.end(),
+                      [](double time) {return std::isfinite(time) && time > 0.0;}) ||
+         !std::all_of(input.seed_path.begin(), input.seed_path.end(),
+                      [](const Eigen::Vector2d &point) {return point.allFinite();})))
+    {
+        result.message = "Timed seed needs finite waypoints and one positive duration per piece within the configured piece limits";
         return result;
     }
 
@@ -776,7 +869,8 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
                 const auto sigma = context.minco.getTraj();
                 double checked_endpoint_error = result.endpoint_error;
                 const Validation validation = validateTrajectory(sigma, input, params_, robot_,
-                                                                 checked_endpoint_error);
+                                                                 checked_endpoint_error,
+                                                                 context.failure_message);
                 result.endpoint_error = checked_endpoint_error;
                 if (validation == Validation::Valid &&
                     checked_endpoint_error <= params_.endpoint_tolerance)
@@ -792,14 +886,12 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
                 if (validation == Validation::Collision)
                 {
                     result.status = OptimizationStatus::Collision;
-                    context.failure_message = "Validated trajectory intersects the ESDF obstacle field";
                 }
                 else if (validation == Validation::DynamicInfeasible)
                 {
                     result.status = OptimizationStatus::DynamicInfeasible;
-                    context.failure_message = "Validated trajectory exceeds a differential-drive limit";
                 }
-                else
+                else if (validation == Validation::Valid)
                 {
                     result.status = OptimizationStatus::EndpointConstraintFailure;
                     context.failure_message = "Integrated endpoint exceeds the requested tolerance";

@@ -134,7 +134,6 @@ void PlanManager::reset()
     path_lengths_.clear();
     previous_trajectory_ = {};
     previous_start_nanoseconds_ = 0;
-    progress_distance_ = 0.0;
     previous_aim_distance_ = 0.0;
     alignment_yaw_ = 0.0;
     goal_yaw_ = 0.0;
@@ -151,34 +150,13 @@ double PlanManager::unwrapAngle(double angle, double reference)
     return reference + wrapAngle(angle - reference);
 }
 
-void PlanManager::updateProgress(const Eigen::Vector2d &position)
-{
-    if (path_.size() < 2)
-        return;
-
-    const double step = std::max(0.05, params_.waypoint_spacing * 0.5);
-    double best_distance = progress_distance_;
-    double best_error = std::numeric_limits<double>::infinity();
-    for (double distance = progress_distance_; distance <= path_lengths_.back(); distance += step)
-    {
-        const double error = (pathPoint(distance) - position).squaredNorm();
-        if (error < best_error)
-        {
-            best_error = error;
-            best_distance = distance;
-        }
-    }
-    progress_distance_ = std::max(progress_distance_, best_distance);
-}
-
 double PlanManager::findAimDistance(const Eigen::Vector2d &position) const
 {
     if (path_.size() < 2)
         return 0.0;
 
     const double step = params_.lookahead_distance / 20.0;
-    const double first = std::max(progress_distance_, previous_aim_distance_);
-    for (double distance = first; distance < path_lengths_.back(); distance += step)
+    for (double distance = previous_aim_distance_; distance < path_lengths_.back(); distance += step)
     {
         if ((pathPoint(distance) - position).norm() >= params_.lookahead_distance)
             return distance;
@@ -405,33 +383,28 @@ PlanManager::SearchPath PlanManager::searchLocalPath(const Eigen::Vector2d &star
     }
     result.points = std::move(shortened);
 
-    result.yaws.resize(result.points.size(), 0.0);
-    double yaw = 0.0;
-    for (std::size_t i = 0; i < result.points.size(); ++i)
-    {
-        const std::size_t lower = i == 0 ? 0 : i - 1;
-        const std::size_t upper = std::min(i + 1, result.points.size() - 1);
-        const Eigen::Vector2d direction = result.points[upper] - result.points[lower];
-        if (direction.norm() > 1e-8)
-            yaw = unwrapAngle(std::atan2(direction.y(), direction.x()), yaw);
-        result.yaws[i] = yaw;
-    }
     return result;
 }
 
-std::vector<Eigen::Vector2d> PlanManager::makeWarmStartPath(
-    const PlanarRobotState &state, double aim_distance, std::vector<double> &yaws) const
+int PlanManager::seedPieceCount(double distance) const
 {
-    std::vector<Eigen::Vector2d> seed;
-    const double elapsed = static_cast<double>(state.stamp_nanoseconds -
-        previous_start_nanoseconds_) * 1e-9;
+    const auto &limits = optimizer_.params();
+    return static_cast<int>(std::clamp(std::ceil(distance / params_.waypoint_spacing),
+                                     static_cast<double>(limits.min_pieces),
+                                     static_cast<double>(limits.max_pieces)));
+}
+
+PlanManager::Seed PlanManager::makeWarmStartSeed(
+    const PlanarRobotState &state, double aim_distance, double elapsed) const
+{
+    Seed seed;
     const double remaining = previous_trajectory_.duration() - elapsed;
     const double extension_time = std::max(0.0, aim_distance - previous_aim_distance_) /
         params_.cruise_speed;
     const double distance_to_aim = (pathPoint(aim_distance) - state.pose.position).norm();
-    const int pieces = std::max(2, static_cast<int>(std::ceil(distance_to_aim /
-                                                              params_.waypoint_spacing)));
+    const int pieces = seedPieceCount(distance_to_aim);
     const double duration = remaining + extension_time;
+    seed.durations.assign(pieces, duration / pieces);
     double previous_yaw = state.pose.yaw;
 
     for (int piece = 1; piece < pieces; ++piece)
@@ -449,15 +422,56 @@ std::vector<Eigen::Vector2d> PlanManager::makeWarmStartPath(
         }
         point.yaw = unwrapAngle(point.yaw, previous_yaw);
         previous_yaw = point.yaw;
-        seed.push_back(point.position);
-        yaws.push_back(point.yaw);
+        seed.points.push_back(point.position);
+        seed.yaws.push_back(point.yaw);
     }
     return seed;
 }
 
+PlanManager::Seed PlanManager::makeColdStartSeed(const std::vector<Eigen::Vector2d> &route,
+                                                 double start_yaw, double &aim_yaw) const
+{
+    Seed seed;
+    std::vector<double> lengths(route.size(), 0.0);
+    for (std::size_t i = 1; i < route.size(); ++i)
+        lengths[i] = lengths[i - 1] + (route[i] - route[i - 1]).norm();
+    const double length = lengths.back();
+    if (length <= 1e-6)
+        return seed;
+
+    auto route_point = [&](double distance) -> Eigen::Vector2d {
+        if (distance >= length)
+            return route.back();
+        const auto next = std::upper_bound(lengths.begin(), lengths.end(), distance);
+        const auto index = static_cast<std::size_t>(next - lengths.begin());
+        const double fraction = (distance - lengths[index - 1]) /
+            (lengths[index] - lengths[index - 1]);
+        return route[index - 1] + fraction * (route[index] - route[index - 1]);
+    };
+
+    const int pieces = seedPieceCount(length);
+    const double spacing = length / pieces;
+    seed.durations.assign(pieces, spacing / params_.cruise_speed);
+    double yaw = start_yaw;
+    for (int piece = 1; piece <= pieces; ++piece)
+    {
+        const double distance = spacing * piece;
+        const Eigen::Vector2d tangent = route_point(std::min(length, distance + spacing * 0.5)) -
+            route_point(std::max(0.0, distance - spacing * 0.5));
+        if (tangent.norm() > 1e-8)
+            yaw = unwrapAngle(std::atan2(tangent.y(), tangent.x()), yaw);
+        if (piece < pieces)
+        {
+            seed.points.push_back(route_point(distance));
+            seed.yaws.push_back(yaw);
+        }
+    }
+    aim_yaw = yaw;
+    return seed;
+}
+
 traj_opt::OptimizerResult PlanManager::optimizeToAim(
-    const PlanarRobotState &state, const traj_opt::Pose2D &aim, bool touches_goal,
-    const std::vector<Eigen::Vector2d> &seed_path, const std::vector<double> &seed_yaws)
+    const PlanarRobotState &state, const traj_opt::Pose2D &aim, bool touches_goal, Seed seed)
 {
     traj_opt::OptimizerInput input;
     input.frame_id = path_frame_;
@@ -468,10 +482,13 @@ traj_opt::OptimizerResult PlanManager::optimizeToAim(
     input.start.linear_acceleration = state.linear_acceleration;
     input.start.angular_acceleration = state.angular_acceleration;
     input.goal.pose = aim;
+    input.touches_goal = touches_goal;
+    input.min_validation_duration = params_.control_period;
     if (!touches_goal)
         input.goal.linear_velocity = params_.cruise_speed;
-    input.seed_path = seed_path;
-    input.seed_yaws = seed_yaws;
+    input.seed_path = std::move(seed.points);
+    input.seed_yaws = std::move(seed.yaws);
+    input.seed_durations = std::move(seed.durations);
     return optimizer_.optimize(input);
 }
 
@@ -569,31 +586,27 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
             return result;
         }
 
-        updateProgress(position);
         const double aim_distance = findAimDistance(position);
         result.lookahead.position = pathPoint(aim_distance);
+        result.lookahead.yaw = unwrapAngle(pathTangentYaw(aim_distance, state.pose.yaw), state.pose.yaw);
         const bool touches_goal = aim_distance >= path_lengths_.back() - 1e-6;
 
         traj_opt::OptimizerResult optimized;
-        std::vector<Eigen::Vector2d> warm_path;
-        std::vector<double> warm_yaws;
+        const double elapsed = static_cast<double>(state.stamp_nanoseconds - previous_start_nanoseconds_) *
+            1e-9;
         const bool warm_start_valid = !previous_trajectory_.empty() &&
-            state.stamp_nanoseconds >= previous_start_nanoseconds_ &&
-            static_cast<double>(state.stamp_nanoseconds - previous_start_nanoseconds_) * 1e-9 <
-                previous_trajectory_.duration();
+            elapsed >= 0.0 && elapsed < previous_trajectory_.duration();
         if (warm_start_valid)
         {
-            warm_path = makeWarmStartPath(state, aim_distance, warm_yaws);
-            traj_opt::Pose2D warm_aim{result.lookahead.position,
-                warm_yaws.empty() ? pathTangentYaw(aim_distance, state.pose.yaw) : warm_yaws.back()};
-            optimized = optimizeToAim(state, warm_aim, touches_goal, warm_path, warm_yaws);
+            optimized = optimizeToAim(state, result.lookahead, touches_goal,
+                                      makeWarmStartSeed(state, aim_distance, elapsed));
         }
 
         if (!optimized.success())
         {
             previous_trajectory_ = {};
             SearchPath local_path = searchLocalPath(position, result.lookahead.position, !touches_goal);
-            if (local_path.points.size() < 2 || local_path.points.size() != local_path.yaws.size())
+            if (local_path.points.size() < 2)
             {
                 result.status = PlanStatus::OptimizationFailed;
                 double start_clearance = 0.0;
@@ -609,12 +622,14 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
                 return result;
             }
 
-            std::vector<Eigen::Vector2d> seed_path(local_path.points.begin() + 1,
-                                                   local_path.points.end() - 1);
-            std::vector<double> seed_yaws(local_path.yaws.begin() + 1,
-                                          local_path.yaws.end() - 1);
-            result.lookahead.yaw = local_path.yaws.back();
-            optimized = optimizeToAim(state, result.lookahead, touches_goal, seed_path, seed_yaws);
+            auto seed = makeColdStartSeed(local_path.points, state.pose.yaw, result.lookahead.yaw);
+            if (seed.durations.empty())
+            {
+                result.status = PlanStatus::OptimizationFailed;
+                result.message = "Local A* returned a zero-length path";
+                return result;
+            }
+            optimized = optimizeToAim(state, result.lookahead, touches_goal, std::move(seed));
         }
         if (!optimized.success())
         {
@@ -626,8 +641,17 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
         result.trajectory = optimized.trajectory;
         const double sample_time = std::min(params_.control_period, optimized.trajectory.duration());
         const auto command = optimized.trajectory.sample(sample_time);
-        result.linear_velocity = command.linear_velocity;
-        result.angular_velocity = command.angular_velocity;
+        const auto &limits = robot_model_.limits();
+        // Apply a common scale so the command stays within the limits without changing curvature.
+        const double speed = std::clamp(command.linear_velocity, limits.min_linear_velocity,
+                                        limits.max_linear_velocity);
+        const double yaw_rate = std::clamp(command.angular_velocity, -limits.max_angular_velocity,
+                                           limits.max_angular_velocity);
+        const double velocity_scale = command.linear_velocity == 0.0 ? 1.0 : speed / command.linear_velocity;
+        const double yaw_scale = command.angular_velocity == 0.0 ? 1.0 : yaw_rate / command.angular_velocity;
+        const double scale = std::min(velocity_scale, yaw_scale);
+        result.linear_velocity = scale * command.linear_velocity;
+        result.angular_velocity = scale * command.angular_velocity;
         result.status = PlanStatus::Tracking;
 
         previous_trajectory_ = std::move(optimized.trajectory);

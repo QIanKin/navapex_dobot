@@ -30,6 +30,13 @@
     "soft_scale": 0.05,
     "penalty_smoothing": 0.02
   },
+  "validation": {
+    "velocity_tolerance": 0.20,
+    "acceleration_tolerance": 0.50,
+    "angular_velocity_tolerance": 0.50,
+    "angular_acceleration_tolerance": 0.50,
+    "centripetal_acceleration_tolerance": 0.20
+  },
   "optimization": {
     "min_pieces": 2,
     "max_pieces": 12,

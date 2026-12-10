@@ -1,0 +1,5 @@
+<library path="schedule_test_rviz">
+  <class name="schedule_scheduler/CloudGoal" type="schedule_test::CloudGoalTool" base_class_type="rviz_common::Tool">
+    <description>Click a 3D point and drag to set the goal heading.</description>
+  </class>
+</library>

@@ -1,0 +1,12 @@
+# Positions and yaw in the map frame. Z comes from the selected floor in stairs.yaml.
+1:  {name: 二楼东走廊, floor: floor_2, x: 10.0, y: 4.0, yaw: 0.0}
+2:  {name: 二楼中段走廊, floor: floor_2, x: -15.0, y: 4.6, yaw: 3.141593}
+3:  {name: 二楼西走廊, floor: floor_2, x: -39.0, y: 4.8, yaw: 3.141593}
+4:  {name: 一楼东走廊, floor: floor_1, x: 7.0, y: 4.0, yaw: 0.0}
+5:  {name: 一楼中段走廊, floor: floor_1, x: -15.0, y: 4.6, yaw: 3.141593}
+6:  {name: 一楼西走廊, floor: floor_1, x: -39.0, y: 4.8, yaw: 3.141593}
+7:  {name: 东侧楼梯平台, floor: east_landing, x: 12.35, y: -5.0, yaw: 1.570796}
+8:  {name: 西侧楼梯平台, floor: west_landing, x: -46.85, y: -5.6, yaw: 0.0}
+9:  {name: 二楼走廊东端, floor: floor_2, x: 15.0, y: 4.0, yaw: 3.141593}
+10: {name: 一楼起点（主走廊）, floor: floor_1, x: 0.0, y: 4.8, yaw: 0.0}
+11: {name: 一楼地图原点, floor: floor_1, x: 0.0, y: 0.0, yaw: 0.0}

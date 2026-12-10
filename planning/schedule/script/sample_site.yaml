@@ -1,0 +1,88 @@
+frame_id: map
+
+grid:
+  resolution: 0.10
+  ground_min_hits: 2
+  ground_min_cells: 5
+  obstacle_min_hits: 3
+  obstacle_min_cells: 3
+  endpoint_clearance: 0.28
+  endpoint_snap_radius: 0.45
+
+# Geometry read from the full PCD. The east lower flight was cross-checked
+# against tmp/rosbags/stairs_20261210_233833 in the map frame.
+floors:
+  - id: floor_1
+    ground_z: -0.73
+    bounds: [-51.0, -9.0, 22.0, 11.0]
+    ground_tolerance: 0.20
+    obstacle_band: [0.18, 0.73]
+    support_corridors:
+      - radius: 0.43
+        xy: [[0.2, 0.2], [0.03, -0.82], [3.6, -0.94], [4.21, -0.75],
+             [4.3, 0.55], [4.56, 2.28], [4.76, 3.83], [5.2, 4.83],
+             [11.65, 4.24], [12.45, 3.27], [13.07, 1.63], [13.42, 0.54]]
+      - radius: 0.62
+        xy: [[-40.05, 3.65], [-40.05, 1.65], [-40.14, -1.98],
+             [-40.3, -3.4], [-40.85, -4.75]]
+    # Corridor interiors inferred from wall and overhead coverage. Returns in
+    # the obstacle band still take precedence over these support hints.
+    support_boxes:
+      - [-47.65, 2.52, 10.02, 6.54]
+      - [-42.75, 5.2, 10.02, 7.0]
+      - [9.75, 3.07, 19.25, 4.92]
+      - [10.97, 1.55, 13.84, 2.53]
+      - [-41.3, -5.43, -39.82, -3.80]
+  - id: floor_2
+    ground_z: 3.31
+    bounds: [-51.0, -9.0, 22.0, 11.0]
+    ground_tolerance: 0.23
+    obstacle_band: [0.25, 0.83]
+    support_boxes:
+      - [-47.55, 2.57, 10.02, 6.65]
+      - [-42.7, 5.2, 10.02, 7.12]
+      - [9.76, 3.07, 19.25, 4.94]
+      - [11.08, -0.23, 13.93, 2.15]
+      - [12.02, 1.83, 13.41, 3.83]
+      - [-41.20, -6.81, -39.62, -3.96]
+    support_corridors:
+      - radius: 0.47
+        xy: [[-40.55, -6.26], [-40.07, -5.15], [-40.13, -3.25],
+             [-40.26, -1.83], [-40.24, 1.88], [-40.24, 3.7]]
+    blocked_boxes:
+      - [12.66, -3.95, 14.22, -0.39]
+  - id: east_landing
+    kind: landing
+    ground_z: 1.49
+    bounds: [10.45, -6.30, 14.35, -3.60]
+    ground_tolerance: 0.12
+    obstacle_band: [0.18, 0.58]
+    support_boxes:
+      - [11.05, -5.71, 13.91, -4.22]
+  - id: west_landing
+    kind: landing
+    ground_z: 1.27
+    bounds: [-48.18, -7.24, -45.37, -3.93]
+    ground_tolerance: 0.12
+    obstacle_band: [0.18, 0.65]
+    support_boxes:
+      - [-47.68, -6.84, -46.08, -4.29]
+
+stairs:
+  - id: east_lower
+    survey: pcd_and_pose_replay
+    walk_exclusion: [10.45, -4.22, 14.35, -0.47]
+    lower: {floor_id: floor_1, xy: [13.42, 0.54], yaw: -1.570796}
+    upper: {floor_id: east_landing, xy: [13.60, -4.67], yaw: 1.570796}
+  - id: east_upper
+    walk_exclusion: [10.75, -4.22, 12.69, -0.25]
+    lower: {floor_id: east_landing, xy: [11.79, -4.72], yaw: 1.570796}
+    upper: {floor_id: floor_2, xy: [11.79, 0.31], yaw: -1.570796, z: 3.35}
+  - id: west_lower
+    walk_exclusion: [-46.08, -5.42, -41.37, -3.92]
+    lower: {floor_id: floor_1, xy: [-40.84, -4.76], yaw: 3.141593, z: -0.88}
+    upper: {floor_id: west_landing, xy: [-46.78, -4.77], yaw: 0.0}
+  - id: west_upper
+    walk_exclusion: [-46.08, -7.13, -41.28, -5.41]
+    lower: {floor_id: west_landing, xy: [-46.78, -6.18], yaw: 0.0}
+    upper: {floor_id: floor_2, xy: [-40.63, -6.22], yaw: 3.141593, z: 3.12}

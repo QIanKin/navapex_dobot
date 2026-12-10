@@ -1,0 +1,26 @@
+# ROS-free local planner core
+
+This library accepts a plain 2D occupancy grid, start and goal states, and an optional seed path. It returns a time-parameterized differential-drive trajectory. The library has no ROS dependency.
+
+## Map input
+
+Build `esdf::OccupancyGrid2D` from `/perception/local_costmap`. Copy the occupancy grid frame and timestamp, resolution, width, height, origin pose, and data. The current perception output uses `local_terrain`, a 0.05 m resolution, identity grid rotation, and row-major `data[y * width + x]`. Interpret `0` as free, `100` as occupied, and `-1` as unknown. Unknown cells are obstacles by default.
+
+The raw `GridMap` elevation layers and the derived `OccupancyGrid` are different inputs. This planner builds its ESDF from the derived 2D occupancy grid because that message already applies the elevation obstacle threshold, neighborhood edge checks, and gap filling configured by the perception package.
+
+## Robot and trajectory
+
+The default footprint is the approved 0.90 m by 0.50 m rectangle. Six circles tile the rectangle in a 3 by 2 arrangement. Each circle radius is the half-diagonal of its tile, so the union covers the rectangle conservatively. L-BFGS uses a low-temperature conservative soft minimum of the six ESDF clearances, while final validation uses the actual minimum clearance.
+
+DDR-opt parameterizes yaw and signed traveled distance as a two-dimensional MINCO trajectory. World x and y are recovered by integrating `s_dot * [cos(yaw), sin(yaw)]`. Thus the optimized motion has zero lateral velocity by construction. Endpoint position uses an augmented-Lagrangian constraint. The local MINCO and L-BFGS utilities, time transformation, collision interpolation, and trajectory checking follow the supplied NavApex references.
+
+## Build
+
+```bash
+cmake -S planning/local_planner -B build/local_planner -DCMAKE_BUILD_TYPE=Release
+cmake --build build/local_planner -j
+```
+
+Include `traj_opt/optimizer_interface.hpp` and link `NavapexLocalPlanner::Core`. The public call is `OptimizerInterface::optimize(const OptimizerInput &)`. The start and goal poses locate the `base_link` origin in the ESDF frame, currently `local_terrain`. Seed points use that same frame. Linear velocities are body-forward speeds and angular velocities are yaw rates. The communication layer converts the incoming `base_link` state into the occupancy grid frame before calling the optimizer.
+
+The optimizer weights, solver settings, seed piece spacing, and collision sampling interval live in `traj_opt/config/ddr.json`. Robot dimensions, motion limits, and circle smoothing live in `robot_model/config/robot.json`.

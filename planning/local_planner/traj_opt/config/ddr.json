@@ -1,0 +1,52 @@
+{
+  "solver": {
+    "mem_size": 16,
+    "max_iterations": 160,
+    "past": 3,
+    "max_linesearch": 40,
+    "g_epsilon": 0.00001,
+    "delta": 0.001,
+    "min_step": 1e-32,
+    "max_step": 1e20,
+    "f_dec_coeff": 0.0001,
+    "s_curv_coeff": 0.9,
+    "xtol": 1e-16,
+    "abs_curv_cond": 1
+  },
+  "weights": {
+    "time": 10.0,
+    "smoothness": 1.0,
+    "obstacle": 100000.0,
+    "obstacle_soft": 3000.0,
+    "velocity": 10000.0,
+    "acceleration": 10000.0,
+    "angular_velocity": 10000.0,
+    "angular_acceleration": 10000.0,
+    "centripetal_acceleration": 10000.0
+  },
+  "collision": {
+    "clearance": 0.1,
+    "soft_clearance": 0.2,
+    "soft_scale": 0.05,
+    "penalty_smoothing": 0.02
+  },
+  "optimization": {
+    "min_pieces": 2,
+    "max_pieces": 12,
+    "integration_intervals": 12,
+    "max_alm_iterations": 5,
+    "max_retries": 2,
+    "min_piece_duration": 0.08,
+    "seed_piece_length": 0.3,
+    "collision_sample_step": 0.025,
+    "trajectory_integration_step": 0.01,
+    "endpoint_tolerance": 0.03,
+    "endpoint_penalty_initial": 100.0,
+    "endpoint_penalty_growth": 10.0,
+    "endpoint_penalty_max": 100000000.0
+  },
+  "esdf": {
+    "occupied_threshold": 50,
+    "unknown_is_occupied": true
+  }
+}

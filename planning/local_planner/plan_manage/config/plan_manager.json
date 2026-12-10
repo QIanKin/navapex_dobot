@@ -1,0 +1,18 @@
+{
+  "local": {
+    "lookahead_distance": 1.2,
+    "waypoint_spacing": 0.4,
+    "cruise_speed": 0.18,
+    "position_tolerance": 0.10,
+    "yaw_tolerance": 0.10,
+    "rotate_threshold": 1.05,
+    "start_yaw_tolerance": 0.35
+  },
+  "control": {
+    "period": 0.1,
+    "max_rotation_velocity": 1.0,
+    "max_rotation_acceleration": 1.5,
+    "heading_gain": 0.8,
+    "stopped_velocity_tolerance": 0.1
+  }
+}

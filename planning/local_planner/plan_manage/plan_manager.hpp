@@ -1,0 +1,129 @@
+#pragma once
+
+#include "../esdf/esdf_map_2d.hpp"
+#include "../traj_opt/optimizer_interface.hpp"
+
+#include <Eigen/Core>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace navapex::local_planner::plan_manage
+{
+
+struct PlanarRobotState
+{
+    traj_opt::Pose2D pose;
+    double linear_velocity = 0.0;
+    double angular_velocity = 0.0;
+    double linear_acceleration = 0.0;
+    double angular_acceleration = 0.0;
+    std::int64_t stamp_nanoseconds = 0;
+};
+
+struct PlanManagerParams
+{
+    double lookahead_distance = 1.2;
+    double waypoint_spacing = 0.4;
+    double cruise_speed = 0.18;
+    double position_tolerance = 0.10;
+    double yaw_tolerance = 0.10;
+    double rotate_threshold = 1.05;
+    double start_yaw_tolerance = 0.35;
+    double control_period = 0.1;
+    double max_rotation_velocity = 1.0;
+    double max_rotation_acceleration = 1.5;
+    double heading_gain = 0.8;
+    double stopped_velocity_tolerance = 0.1;
+
+    static PlanManagerParams fromJson(const std::string &path = {});
+};
+
+enum class PlanStatus
+{
+    NoPath,
+    WaitingForStop,
+    Aligning,
+    Tracking,
+    GoalAligning,
+    SegmentComplete,
+    InvalidInput,
+    OptimizationFailed
+};
+
+struct PlanManagerResult
+{
+    PlanStatus status = PlanStatus::NoPath;
+    std::string message;
+    double linear_velocity = 0.0;
+    double angular_velocity = 0.0;
+    bool segment_complete = false;
+    traj_opt::Pose2D lookahead;
+    traj_opt::DDRTrajectory trajectory;
+};
+
+// ROS-free segment tracker. The caller supplies a path and the latest planar
+// state and occupancy grid, then consumes the body-forward speed and yaw rate.
+class PlanManager
+{
+public:
+    explicit PlanManager(const std::string &parameter_path = {},
+                         const std::string &optimizer_parameter_path = {},
+                         const std::string &robot_model_path = {});
+
+    bool setPath(const std::vector<traj_opt::Pose2D> &path, std::string frame_id,
+                 std::string *error = nullptr);
+    void setMap(const esdf::OccupancyGrid2D &map);
+    void reset();
+
+    PlanManagerResult update(const PlanarRobotState &state);
+    const PlanManagerParams &params() const noexcept { return params_; }
+    const std::string &pathFrame() const noexcept { return path_frame_; }
+
+private:
+    enum class Phase {NewPath, WaitingForStop, Aligning, Tracking,
+                      GoalWaitingForStop, GoalAligning, Complete};
+
+    struct SearchPath
+    {
+        std::vector<Eigen::Vector2d> points;
+        std::vector<double> yaws;
+    };
+
+    void updateProgress(const Eigen::Vector2d &position);
+    double findAimDistance(const Eigen::Vector2d &position) const;
+    Eigen::Vector2d pathPoint(double distance) const;
+    double pathTangentYaw(double distance, double fallback_yaw) const;
+    std::vector<Eigen::Vector2d> makeWarmStartPath(const PlanarRobotState &state,
+                                                   double aim_distance,
+                                                   std::vector<double> &yaws) const;
+    SearchPath searchLocalPath(const Eigen::Vector2d &start, const Eigen::Vector2d &goal,
+                               bool allow_goal_relaxation) const;
+    traj_opt::OptimizerResult optimizeToAim(const PlanarRobotState &state,
+                                           const traj_opt::Pose2D &aim,
+                                           bool touches_goal,
+                                           const std::vector<Eigen::Vector2d> &seed_path,
+                                           const std::vector<double> &seed_yaws);
+    static double wrapAngle(double angle);
+    static double unwrapAngle(double angle, double reference);
+
+    PlanManagerParams params_;
+    robot_model::RectangleModel robot_model_;
+    traj_opt::OptimizerInterface optimizer_;
+    std::shared_ptr<const esdf::EsdfMap2D> esdf_;
+    std::shared_ptr<const esdf::OccupancyGrid2D> occupancy_grid_;
+    std::string path_frame_;
+    std::vector<traj_opt::Pose2D> path_;
+    std::vector<double> path_lengths_;
+    traj_opt::DDRTrajectory previous_trajectory_;
+    std::int64_t previous_start_nanoseconds_ = 0;
+    double progress_distance_ = 0.0;
+    double previous_aim_distance_ = 0.0;
+    double alignment_yaw_ = 0.0;
+    double goal_yaw_ = 0.0;
+    Phase phase_ = Phase::NewPath;
+};
+
+} // namespace navapex::local_planner::plan_manage

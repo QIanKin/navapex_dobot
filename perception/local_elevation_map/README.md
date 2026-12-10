@@ -105,3 +105,13 @@ ros2 bag play "$BAG_DIR" --clock --topics /tf /tf_static /cloud_registered_body
 用只录了 `/cloud_registered` 的定位包检查链路时，启动参数加 `use_sim_time:=true cloud_topic:=/cloud_registered`，回放 `/tf`、`/tf_static`、`/cloud_registered` 并启用 `--clock`。只跑建图时，可在确认 `odom` 的 Z 方向符合精度要求后使用 `gravity_frame:=odom robot_frame:=body`。
 
 回放使用旧里程计帧名录制的包时，设置 `odom_frame` 为包内的实际帧名。
+
+ros2 bag record -s sqlite3 -o "$bag_dir" \
+  /tf /tf_static \
+  /Odometry /localization/pose /localization/status \
+  /livox_Lidar_node/xyz/pointcloud /livox_Lidar_node/imu/raw_data \
+  /cloud_registered_body \
+  /perception/local_elevation_map /perception/local_costmap
+
+
+./tmp/local_rviz/view_stairs_costmap.sh  /path/to/stairs_...

@@ -1,0 +1,210 @@
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ament_index_cpp/get_package_share_directory.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
+#include "nav_msgs/msg/path.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "schedule_scheduler/msg/route_plan.hpp"
+
+#include "route.hpp"
+
+namespace schedule
+{
+namespace
+{
+using PoseStamped = geometry_msgs::msg::PoseStamped;
+using Path = nav_msgs::msg::Path;
+using RoutePlan = schedule_scheduler::msg::RoutePlan;
+using RouteSegment = schedule_scheduler::msg::RouteSegment;
+using Clock = std::chrono::steady_clock;
+
+std::optional<Pose> read_pose(const PoseStamped & message, double z_offset)
+{
+  const auto & p = message.pose.position;
+  const auto & q = message.pose.orientation;
+  const double norm = std::hypot(std::hypot(q.x, q.y), std::hypot(q.z, q.w));
+  if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+    !std::isfinite(norm) || norm < 1e-6)
+  {
+    return std::nullopt;
+  }
+  const double x = q.x / norm, y = q.y / norm, z = q.z / norm, w = q.w / norm;
+  return Pose{{p.x, p.y}, p.z - z_offset,
+    std::atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))};
+}
+
+Path make_path(const std_msgs::msg::Header & header, const std::vector<Pose> & poses)
+{
+  Path path;
+  path.header = header;
+  path.poses.reserve(poses.size());
+  for (const auto & pose : poses) {
+    PoseStamped point;
+    point.header = header;
+    point.pose.position.x = pose.xy.x;
+    point.pose.position.y = pose.xy.y;
+    point.pose.position.z = pose.z;
+    point.pose.orientation.z = std::sin(pose.yaw / 2);
+    point.pose.orientation.w = std::cos(pose.yaw / 2);
+    path.poses.push_back(std::move(point));
+  }
+  return path;
+}
+}  // namespace
+
+class Scheduler : public rclcpp::Node
+{
+public:
+  Scheduler()
+  : Node("schedule_scheduler")
+  {
+    const auto directory = declare_parameter<std::string>("map_dir",
+      ament_index_cpp::get_package_share_directory("schedule_scheduler") + "/map");
+    const auto pose_topic = declare_parameter<std::string>("pose_topic", "/localization/pose");
+    const auto goal_topic = declare_parameter<std::string>("goal_topic", "/goal_pose");
+    const double radius = declare_parameter("robot_radius", std::hypot(0.45, 0.25));
+    pose_z_offset_ = declare_parameter("pose_z_offset", 0.60);
+    project_goal_to_floor_ = declare_parameter("project_goal_to_floor", false);
+    const double floor_z_tolerance = declare_parameter("floor_z_tolerance", 0.45);
+    const double stair_lateral_tolerance = declare_parameter("stair_lateral_tolerance", 0.60);
+    const double stair_z_tolerance = declare_parameter("stair_z_tolerance", 0.46);
+    max_pose_age_ = declare_parameter("max_pose_age", 2.0);
+    for (const double value : {radius, floor_z_tolerance, stair_lateral_tolerance,
+        stair_z_tolerance, max_pose_age_})
+    {
+      if (!std::isfinite(value) || value <= 0) {
+        throw std::invalid_argument("radius, tolerances and max_pose_age must be positive");
+      }
+    }
+    if (!std::isfinite(pose_z_offset_)) {throw std::invalid_argument("invalid pose_z_offset");}
+    planner_ = std::make_unique<RoutePlanner>(directory, radius, floor_z_tolerance,
+      stair_lateral_tolerance, stair_z_tolerance);
+
+    const auto retained = rclcpp::QoS(1).reliable().transient_local();
+    plan_pub_ = create_publisher<RoutePlan>("/schedule/plan", retained);
+    path_pub_ = create_publisher<Path>("/schedule/path", retained);
+    pose_sub_ = create_subscription<PoseStamped>(pose_topic, rclcpp::SensorDataQoS(),
+      [this](const PoseStamped & pose) {on_pose(pose);});
+    goal_sub_ = create_subscription<PoseStamped>(goal_topic, rclcpp::QoS(10),
+      [this](const PoseStamped & goal) {on_goal(goal);});
+    RCLCPP_INFO(get_logger(), "Loaded %s in %s; planning radius %.2f m, body z offset %.2f m",
+      directory.c_str(), planner_->frame().c_str(), radius, pose_z_offset_);
+  }
+
+private:
+  bool fresh_pose() const
+  {
+    return pose_ && std::chrono::duration<double>(Clock::now() - pose_received_).count() <=
+           max_pose_age_;
+  }
+
+  void on_pose(const PoseStamped & message)
+  {
+    if (message.header.frame_id != planner_->frame()) {return;}
+    const auto pose = read_pose(message, pose_z_offset_);
+    if (!pose) {return;}
+    pose_ = pose;
+    pose_received_ = Clock::now();
+    if (goal_ && waiting_for_pose_) {compute_plan();}
+  }
+
+  void on_goal(const PoseStamped & message)
+  {
+    plan_id_ = std::to_string(get_clock()->now().nanoseconds()) + "-" + std::to_string(++sequence_);
+    segments_.clear();
+    goal_.reset();
+    waiting_for_pose_ = false;
+    if (message.header.frame_id != planner_->frame()) {
+      publish(RoutePlan::FAILED, "goal frame must be " + planner_->frame());
+      return;
+    }
+    goal_ = read_pose(message, 0.0);
+    if (!goal_) {
+      publish(RoutePlan::FAILED, "goal must have finite XYZ and a valid orientation");
+    } else if (!fresh_pose()) {
+      waiting_for_pose_ = true;
+      publish(RoutePlan::WAITING_FOR_POSE, "waiting for a fresh localization pose");
+    } else {
+      waiting_for_pose_ = false;
+      compute_plan();
+    }
+  }
+
+  void compute_plan()
+  {
+    waiting_for_pose_ = false;
+    const auto start_time = Clock::now();
+    try {
+      segments_ = planner_->plan(*pose_, *goal_, project_goal_to_floor_);
+    } catch (const std::runtime_error & error) {
+      RCLCPP_WARN(get_logger(), "%s", error.what());
+      publish(RoutePlan::FAILED, error.what());
+      return;
+    }
+    RCLCPP_INFO(get_logger(), "Plan %s: %zu segments in %.2f ms", plan_id_.c_str(), segments_.size(),
+      std::chrono::duration<double, std::milli>(Clock::now() - start_time).count());
+    waiting_for_pose_ = false;
+    publish(RoutePlan::READY, "");
+  }
+
+  void publish(uint8_t state, const std::string & detail)
+  {
+    state_ = state;
+    RoutePlan plan;
+    plan.header.frame_id = planner_->frame();
+    plan.header.stamp = now();
+    plan.plan_id = plan_id_;
+    plan.status = state;
+    plan.detail = detail;
+    Path full_path;
+    full_path.header = plan.header;
+    if (state == RoutePlan::READY) {
+      for (const auto & segment : segments_) {
+        RouteSegment message;
+        message.path = make_path(plan.header, segment.poses);
+        full_path.poses.insert(full_path.poses.end(),
+          message.path.poses.begin(), message.path.poses.end());
+        plan.segments.push_back(std::move(message));
+      }
+    }
+    plan_pub_->publish(plan);
+    path_pub_->publish(full_path);
+  }
+
+  std::unique_ptr<RoutePlanner> planner_;
+  std::optional<Pose> pose_, goal_;
+  Clock::time_point pose_received_;
+  double pose_z_offset_, max_pose_age_;
+  bool project_goal_to_floor_;
+  bool waiting_for_pose_{false};
+  std::string plan_id_;
+  uint64_t sequence_{0};
+  uint8_t state_{RoutePlan::WAITING_FOR_POSE};
+  std::vector<Segment> segments_;
+  rclcpp::Subscription<PoseStamped>::SharedPtr pose_sub_, goal_sub_;
+  rclcpp::Publisher<RoutePlan>::SharedPtr plan_pub_;
+  rclcpp::Publisher<Path>::SharedPtr path_pub_;
+};
+}  // namespace schedule
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  int status = 0;
+  try {
+    rclcpp::spin(std::make_shared<schedule::Scheduler>());
+  } catch (const std::exception & error) {
+    RCLCPP_FATAL(rclcpp::get_logger("schedule_scheduler"), "%s", error.what());
+    status = 1;
+  }
+  rclcpp::shutdown();
+  return status;
+}

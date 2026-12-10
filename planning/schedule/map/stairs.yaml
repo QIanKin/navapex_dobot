@@ -1,0 +1,138 @@
+frame_id: map
+pcd:
+  filename: map.pcd
+  sha256: 75bdbbb18845ca96ff02509a18ca891b013bb712e69c9fe172008bd2beb50486
+floors:
+- id: floor_1
+  kind: floor
+  ground_z: -0.73
+  map: floor_1.yaml
+- id: floor_2
+  kind: floor
+  ground_z: 3.31
+  map: floor_2.yaml
+- id: east_landing
+  kind: landing
+  ground_z: 1.49
+  map: east_landing.yaml
+- id: west_landing
+  kind: landing
+  ground_z: 1.27
+  map: west_landing.yaml
+stairs:
+- id: east_lower
+  status: candidate
+  survey: pcd_and_pose_replay
+  lower:
+    floor_id: floor_1
+    x: 13.45
+    y: 0.55
+    z: -0.73
+    clearance_m: 0.329
+    yaw: -1.570796
+  upper:
+    floor_id: east_landing
+    x: 13.55
+    y: -4.65
+    z: 1.49
+    clearance_m: 0.329
+    yaw: 1.570796
+  preview_line:
+  - - 13.45
+    - 0.55
+    - -0.73
+  - - 13.55
+    - -4.65
+    - 1.49
+  walk_exclusion:
+  - 10.45
+  - -4.22
+  - 14.35
+  - -0.47
+- id: east_upper
+  status: candidate
+  survey: pcd
+  lower:
+    floor_id: east_landing
+    x: 11.75
+    y: -4.75
+    z: 1.49
+    clearance_m: 0.529
+    yaw: 1.570796
+  upper:
+    floor_id: floor_2
+    x: 11.75
+    y: 0.35
+    z: 3.35
+    clearance_m: 0.629
+    yaw: -1.570796
+  preview_line:
+  - - 11.75
+    - -4.75
+    - 1.49
+  - - 11.75
+    - 0.35
+    - 3.35
+  walk_exclusion:
+  - 10.75
+  - -4.22
+  - 12.69
+  - -0.25
+- id: west_lower
+  status: candidate
+  survey: pcd
+  lower:
+    floor_id: floor_1
+    x: -40.85
+    y: -4.75
+    z: -0.88
+    clearance_m: 0.529
+    yaw: 3.141593
+  upper:
+    floor_id: west_landing
+    x: -46.75
+    y: -4.75
+    z: 1.27
+    clearance_m: 0.57
+    yaw: 0.0
+  preview_line:
+  - - -40.85
+    - -4.75
+    - -0.88
+  - - -46.75
+    - -4.75
+    - 1.27
+  walk_exclusion:
+  - -46.08
+  - -5.42
+  - -41.37
+  - -3.92
+- id: west_upper
+  status: candidate
+  survey: pcd
+  lower:
+    floor_id: west_landing
+    x: -46.75
+    y: -6.15
+    z: 1.27
+    clearance_m: 0.629
+    yaw: 0.0
+  upper:
+    floor_id: floor_2
+    x: -40.65
+    y: -6.25
+    z: 3.12
+    clearance_m: 0.6
+    yaw: 3.141593
+  preview_line:
+  - - -46.75
+    - -6.15
+    - 1.27
+  - - -40.65
+    - -6.25
+    - 3.12
+  walk_exclusion:
+  - -46.08
+  - -7.13
+  - -41.28
+  - -5.41

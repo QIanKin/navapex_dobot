@@ -1,0 +1,140 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Original PCD
+      Enabled: true
+      Alpha: 0.12
+      Color: 145; 168; 194
+      Color Transformer: FlatColor
+      Position Transformer: XYZ
+      Size (m): 0.025
+      Style: Flat Squares
+      Use Fixed Frame: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/raw_cloud
+    - Class: rviz_default_plugins/Map
+      Name: Floor 1 Grid
+      Enabled: true
+      Alpha: 0.66
+      Color Scheme: map
+      Draw Behind: false
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/floor_1/map
+    - Class: rviz_default_plugins/Map
+      Name: Floor 2 Grid
+      Enabled: true
+      Alpha: 0.78
+      Color Scheme: map
+      Draw Behind: false
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/floor_2/map
+    - Class: rviz_default_plugins/Map
+      Name: East Landing
+      Enabled: true
+      Alpha: 0.85
+      Color Scheme: map
+      Draw Behind: false
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/east_landing/map
+    - Class: rviz_default_plugins/Map
+      Name: West Landing
+      Enabled: true
+      Alpha: 0.85
+      Color Scheme: map
+      Draw Behind: false
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/west_landing/map
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Stair Endpoints and Connection
+      Enabled: true
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/stairs
+    - Class: rviz_default_plugins/Path
+      Name: Global Route
+      Enabled: true
+      Color: 250; 83; 95
+      Alpha: 1
+      Line Style: Billboards
+      Line Width: 0.08
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /schedule/path
+  Enabled: true
+  Global Options:
+    Background Color: 27; 31; 40
+    Fixed Frame: map
+    Frame Rate: 25
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 91
+      Focal Point:
+        X: -14.5
+        Y: 0.4
+        Z: 1.1
+      Pitch: 0.98
+      Yaw: 4.71
+      Target Frame: <Fixed Frame>
+    Saved:
+      - Class: rviz_default_plugins/Orbit
+        Name: East Stair
+        Distance: 16
+        Focal Point:
+          X: 12.1
+          Y: -1.4
+          Z: 1.1
+        Pitch: 0.95
+        Yaw: 5.25
+        Target Frame: <Fixed Frame>
+      - Class: rviz_default_plugins/Orbit
+        Name: West Stair
+        Distance: 16
+        Focal Point:
+          X: -43.6
+          Y: -5.1
+          Z: 1.1
+        Pitch: 0.96
+        Yaw: 4.95
+        Target Frame: <Fixed Frame>
+Window Geometry:
+  Width: 1680
+  Height: 900

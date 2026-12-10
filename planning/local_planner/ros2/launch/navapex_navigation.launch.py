@@ -56,7 +56,8 @@ def generate_launch_description():
             default_value=os.environ.get("NAVAPEX_MAP_PCD", default_map_file()),
             description="PCD used by FAST-LIO localization. Defaults to the PCD referenced by the schedule map.",
         ),
-        DeclareLaunchArgument("robot_address", default_value="192.168.5.2:50051"),
+        DeclareLaunchArgument("command_topic", default_value="/planner/vel_cmd"),
+        DeclareLaunchArgument("odometry_topic", default_value="/Odometry"),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(localization_launch),
             launch_arguments={
@@ -74,7 +75,7 @@ def generate_launch_description():
                 "odom_frame": "odom",
                 "robot_frame": "base_link",
                 "gravity_frame": "map",
-                "obstacle_height": ParameterValue(obstacle_height, value_type=float),
+                "obstacle_height": obstacle_height,
             }.items(),
         ),
         Node(
@@ -100,12 +101,10 @@ def generate_launch_description():
                 "pose_topic": pose_topic,
                 "plan_topic": "/schedule/plan",
                 "costmap_topic": "/perception/local_costmap",
-                "robot_address": LaunchConfiguration("robot_address"),
+                "command_topic": LaunchConfiguration("command_topic"),
+                "odometry_topic": LaunchConfiguration("odometry_topic"),
                 "base_frame": "base_link",
-                "rover_velocity_frame": "base_link",
                 "planner_period": ParameterValue("0.1", value_type=float),
-                "command_period": ParameterValue("0.01", value_type=float),
-                "state_poll_period": ParameterValue("0.01", value_type=float),
                 "trajectory_visualization_period": ParameterValue(
                     trajectory_visualization_period, value_type=float),
             }],

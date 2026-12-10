@@ -29,24 +29,9 @@ The optimizer weights, solver settings, seed piece spacing, and collision sampli
 
 ## Full navigation launch
 
-`navapex_local_planner_ros/navapex_navigation.launch.py` starts the Rover localization launch, local elevation map, multi-floor scheduler, DDR local planner, and gRPC velocity sender. The launch defaults to the PCD referenced by `planning/schedule/map/stairs.yaml`. In this checkout that is `tmp/local_rviz/map.pcd`. The same file's SHA-256 matches the map hash recorded in `stairs.yaml`.
+`navapex_local_planner_ros/navapex_navigation.launch.py` starts the Rover localization launch, local elevation map, multi-floor scheduler, and DDR local planner. The launch defaults to the PCD referenced by `planning/schedule/map/stairs.yaml`. In this checkout that is `tmp/local_rviz/map.pcd`. The same file's SHA-256 matches the map hash recorded in `stairs.yaml`.
 
-On the Rover, load the ROS and Dobot driver environments, then build the scheduler and planner packages from the workspace root:
-
-```bash
-source /opt/ros/humble/setup.bash
-source /home/robot/robot_controller_release/ros2_packages/setup.bash
-cd /home/robot/navapex_dobot
-PYTHONNOUSERSITE=1 PATH="/usr/bin:$PATH" /usr/bin/colcon build \
-  --base-paths planning/schedule/scheduler planning/local_planner/ros2 \
-  --packages-up-to navapex_local_planner_ros --executor sequential --symlink-install \
-  --build-base /tmp/navapex-planning-build \
-  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3 -DPYTHON_EXECUTABLE=/usr/bin/python3
-source install/local_setup.bash
-ros2 launch navapex_local_planner_ros navapex_navigation.launch.py
-```
-
-If localization and perception are not already built in the workspace, include `localization/FAST_LIO`, `localization/fast_lio2_bridge`, and `perception/local_elevation_map` in `--base-paths`, and add `fast_lio fast_lio2_bridge local_elevation_map` to `--packages-select` with the planner package names.
+Build FAST-LIO, the scheduler and the ROS planner adapter using the [hardware test guide](HARDWARE_TEST_GUIDE.md). The planner uses the velocity fields added to FAST-LIO odometry.
 
 Publish a goal in the `map` frame. Set `z` to the floor height in `planning/schedule/map/stairs.yaml`, since the scheduler uses it to select the destination floor. For example, the second floor is at 3.31 m:
 
@@ -55,19 +40,6 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
   "{header: {frame_id: map}, pose: {position: {x: 10.0, y: 4.0, z: 3.31}, orientation: {w: 1.0}}}"
 ```
 
-The scheduler transforms the timestamped FAST-LIO `body` pose to `base_link` through TF before floor selection. The local planner transforms each route segment from `map` to the costmap frame `local_terrain`, then plans with the `base_link` pose and keeps the segment's XY path and final yaw. It reads body-forward velocity and yaw rate from Rover gRPC. The node sends the latest command as a 10 ms velocity sequence and replaces it after each synchronous gRPC call returns.
+The scheduler transforms the timestamped FAST-LIO `body` pose to `base_link` through TF before floor selection. The local planner transforms each route segment from `map` to the costmap frame `local_terrain`, then plans with the `base_link` pose and keeps the segment's XY path and final yaw. It transforms the `/Odometry` twist from `body` to the `base_link` origin and uses the pose TF at the same odometry timestamp. FAST-LIO publishes the filter's linear velocity rotated into `body` and the scan-end gyroscope measurement with the estimated bias removed.
 
-When trajectory validation or optimization fails, the ROS node stores a zero velocity command. The sender thread then repeats that zero command on subsequent 10 ms sequences. Shutdown also sends a final zero sequence before asking the existing control wrapper to stop navigation.
-
-## Rover velocity keyboard check
-
-Build the existing control wrapper and the keyboard check program from the workspace root:
-
-```bash
-cmake -S robot_control/rover_x1_control -B /tmp/rover-x1-control-build \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/rover-x1-control-build -j2
-/tmp/rover-x1-control-build/rover_keyboard_test
-```
-
-The program runs on the backpack and connects to the robot body at `192.168.5.2:50051` by default. `W` and `S` command forward and reverse motion at 0.5 m/s. `A` and `D` command rotation at 0.5 rad/s. The last command expires to zero after 150 ms without a key event. `Space` sends zero immediately. `Q` or `Ctrl+C` sends a final zero command and invokes the existing `stop_navigation()` wrapper. A separate gRPC client polls the robot-reported body velocity and the terminal displays it beside the requested command and measured send-cycle timing.
+The node publishes `geometry_msgs/msg/Twist` to `/planner/vel_cmd` every planning cycle, by default 10 Hz. It sends zero on invalid or stale planning inputs, trajectory validation failure and route completion. A watchdog sends zero if a nonzero command expires, and the node sends zero before normal ROS shutdown. The stamped diagnostics remain on `/local_planner/cmd_vel` and `/local_planner/measured_velocity`.

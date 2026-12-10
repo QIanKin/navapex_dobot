@@ -1,29 +1,31 @@
 #include "plan_manage/plan_manager.hpp"
-#include "rover_x1_control/rover_client.hpp"
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/twist.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
-#include <geometry_msgs/msg/vector3_stamped.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <schedule_scheduler/msg/route_plan.hpp>
 #include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Vector3.h>
 #include <tf2/utils.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,22 +33,17 @@ namespace navapex::local_planner::ros2_adapter
 {
 using Clock = std::chrono::steady_clock;
 using OccupancyGrid = nav_msgs::msg::OccupancyGrid;
+using Odometry = nav_msgs::msg::Odometry;
 using RoutePlan = schedule_scheduler::msg::RoutePlan;
 using RouteSegment = schedule_scheduler::msg::RouteSegment;
 
-struct RoverSample
+struct VelocitySample
 {
-    rover_x1_control::RobotState state;
+    geometry_msgs::msg::Twist velocity;
     double linear_acceleration = 0.0;
     double angular_acceleration = 0.0;
-    Clock::time_point received;
-    bool valid = false;
-};
-
-struct VelocityCommand
-{
-    double vx = 0.0;
-    double wz = 0.0;
+    rclcpp::Time stamp;
+    Clock::time_point received{};
 };
 
 class LocalPlannerNode final : public rclcpp::Node
@@ -71,29 +68,21 @@ public:
         const std::string costmap_topic = declare_parameter(
             "costmap_topic", "/perception/local_costmap");
         const std::string pose_topic = declare_parameter("pose_topic", "/localization/pose");
-        const std::string robot_address = declare_parameter(
-            "robot_address", "192.168.5.2:50051");
+        const std::string command_topic = declare_parameter("command_topic", "/planner/vel_cmd");
+        const std::string odometry_topic = declare_parameter("odometry_topic", "/Odometry");
         base_frame_ = declare_parameter("base_frame", "base_link");
-        velocity_frame_ = declare_parameter("rover_velocity_frame", "base_link");
         planner_period_ = declare_parameter("planner_period", 0.1);
-        command_period_ = declare_parameter("command_period", 0.01);
-        state_poll_period_ = declare_parameter("state_poll_period", 0.01);
         trajectory_visualization_period_ = declare_parameter("trajectory_visualization_period", 0.1);
         max_pose_age_ = declare_parameter("max_pose_age", 0.5);
         max_map_age_ = declare_parameter("max_map_age", 1.0);
         max_state_age_ = declare_parameter("max_state_age", 0.5);
-        if (base_frame_.empty() || velocity_frame_.empty() ||
+        if (base_frame_.empty() || command_topic.empty() || odometry_topic.empty() ||
             !std::isfinite(planner_period_) || planner_period_ <= 0.0 ||
-            !std::isfinite(command_period_) || command_period_ <= 0.0 ||
-            !std::isfinite(state_poll_period_) || state_poll_period_ <= 0.0 ||
             !std::isfinite(trajectory_visualization_period_) || trajectory_visualization_period_ <= 0.0 ||
             !std::isfinite(max_pose_age_) || max_pose_age_ <= 0.0 ||
             !std::isfinite(max_map_age_) || max_map_age_ <= 0.0 ||
             !std::isfinite(max_state_age_) || max_state_age_ <= 0.0)
             throw std::invalid_argument("Invalid local planner node parameters");
-
-        rover_command_ = std::make_unique<rover_x1_control::RoverClient>(robot_address);
-        rover_state_ = std::make_unique<rover_x1_control::RoverClient>(robot_address);
 
         const auto plan_qos = rclcpp::QoS(1).reliable().transient_local();
         plan_sub_ = create_subscription<RoutePlan>(plan_topic, plan_qos,
@@ -103,6 +92,10 @@ public:
         pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
             pose_topic, rclcpp::SensorDataQoS(),
             [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {onPose(*message);});
+        odometry_sub_ = create_subscription<Odometry>(odometry_topic, rclcpp::SensorDataQoS().keep_last(1),
+            [this](Odometry::ConstSharedPtr message) {onOdometry(*message);});
+        chassis_command_pub_ = create_publisher<geometry_msgs::msg::Twist>(
+            command_topic, rclcpp::QoS(1).reliable().volatile_durability());
         command_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
             "/local_planner/cmd_vel", rclcpp::QoS(10));
         measured_velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
@@ -110,29 +103,23 @@ public:
         trajectory_pub_ = create_publisher<nav_msgs::msg::Path>(
             "/local_planner/optimized_trajectory", rclcpp::QoS(10));
 
-        const auto planner_group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+        planner_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
         const auto planner_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::duration<double>(planner_period_));
         planner_timer_ = create_wall_timer(planner_period,
-            std::bind(&LocalPlannerNode::planOnce, this), planner_group);
+            std::bind(&LocalPlannerNode::planOnce, this), planner_group_);
+        command_watchdog_ = create_wall_timer(planner_period,
+            std::bind(&LocalPlannerNode::expireCommand, this));
 
-        state_thread_ = std::thread(&LocalPlannerNode::pollRobotState, this);
-        command_thread_ = std::thread(&LocalPlannerNode::sendLatestCommand, this);
-        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, velocity sequence duration %.0f ms",
-                    planner_period_ * 1000.0, command_period_ * 1000.0);
+        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, command output %s, velocity feedback %s",
+                    planner_period_ * 1000.0, command_topic.c_str(), odometry_topic.c_str());
     }
 
-    ~LocalPlannerNode() override
+    void stop()
     {
-        running_.store(false);
-        if (command_thread_.joinable()) command_thread_.join();
-        if (state_thread_.joinable()) state_thread_.join();
-        if (navigation_prepared_.load() && rover_command_)
-        {
-            rover_command_->send_velocity(0.0f, 0.0f, 0.0f,
-                                          static_cast<float>(command_period_));
-            rover_command_->stop_navigation();
-        }
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        stopping_ = true;
+        publishCommand(0.0, 0.0);
     }
 
 private:
@@ -170,107 +157,110 @@ private:
         pose_received_ = Clock::now();
     }
 
-    void pollRobotState()
+    void onOdometry(const Odometry &message)
     {
-        rover_x1_control::RobotState previous;
-        Clock::time_point previous_time{};
-        double filtered_linear_acceleration = 0.0;
-        double filtered_angular_acceleration = 0.0;
-        bool have_previous = false;
-        const auto period = std::chrono::duration<double>(state_poll_period_);
+        if (message.child_frame_id.empty()) return;
 
-        while (running_.load())
+        VelocitySample sample;
+        sample.stamp = rclcpp::Time(message.header.stamp);
+        sample.received = Clock::now();
+        const auto &twist = message.twist.twist;
+        const tf2::Vector3 linear(twist.linear.x, twist.linear.y, twist.linear.z);
+        const tf2::Vector3 angular(twist.angular.x, twist.angular.y, twist.angular.z);
+        try
         {
-            rover_x1_control::RobotState measured;
-            const Clock::time_point now = Clock::now();
-            const bool success = rover_state_->get_state(measured);
-            RoverSample sample;
-            if (success)
-            {
-                if (have_previous)
-                {
-                    const double elapsed = std::chrono::duration<double>(now - previous_time).count();
-                    if (elapsed > 1e-4)
-                    {
-                        const double linear_acceleration = (measured.vx - previous.vx) / elapsed;
-                        const double angular_acceleration = (measured.wz - previous.wz) / elapsed;
-                        filtered_linear_acceleration = 0.5 * filtered_linear_acceleration +
-                            0.5 * linear_acceleration;
-                        filtered_angular_acceleration = 0.5 * filtered_angular_acceleration +
-                            0.5 * angular_acceleration;
-                    }
-                }
-                previous = measured;
-                previous_time = now;
-                have_previous = true;
-                sample.state = measured;
-                sample.linear_acceleration = filtered_linear_acceleration;
-                sample.angular_acceleration = filtered_angular_acceleration;
-                sample.received = now;
-                sample.valid = true;
-
-                geometry_msgs::msg::TwistStamped message;
-                message.header.stamp = this->now();
-                message.header.frame_id = velocity_frame_;
-                message.twist.linear.x = measured.vx;
-                message.twist.linear.y = measured.vy;
-                message.twist.angular.z = measured.wz;
-                measured_velocity_pub_->publish(message);
-            }
-
-            {
-                std::lock_guard<std::mutex> lock(state_mutex_);
-                rover_sample_ = sample;
-            }
-            std::this_thread::sleep_for(period);
+            // Odometry twist describes the child frame at its own origin.
+            const auto base_from_body = tf_buffer_.lookupTransform(
+                base_frame_, message.child_frame_id, sample.stamp);
+            tf2::Quaternion rotation;
+            tf2::fromMsg(base_from_body.transform.rotation, rotation);
+            const auto &translation = base_from_body.transform.translation;
+            const tf2::Vector3 body_origin_in_base(translation.x, translation.y, translation.z);
+            const auto angular_base = tf2::quatRotate(rotation, angular);
+            const auto linear_base = tf2::quatRotate(rotation, linear) +
+                body_origin_in_base.cross(angular_base);
+            sample.velocity.linear.x = linear_base.x();
+            sample.velocity.linear.y = linear_base.y();
+            sample.velocity.angular.z = angular_base.z();
         }
+        catch (const tf2::TransformException &error)
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                 "Cannot transform odometry velocity into %s: %s",
+                                 base_frame_.c_str(), error.what());
+            return;
+        }
+        const double vx = sample.velocity.linear.x;
+        const double vy = sample.velocity.linear.y;
+        const double wz = sample.velocity.angular.z;
+        if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(wz))
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            velocity_sample_.reset();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (velocity_sample_)
+            {
+                const auto &previous = *velocity_sample_;
+                const double dt = (sample.stamp - previous.stamp).seconds();
+                const double receive_gap = std::chrono::duration<double>(
+                    sample.received - previous.received).count();
+                if (receive_gap <= max_state_age_ && dt <= 0.0)
+                    return;
+                if (receive_gap <= max_state_age_ && dt > 1e-4 && dt <= max_state_age_)
+                {
+                    sample.linear_acceleration = 0.5 * (previous.linear_acceleration +
+                        (vx - previous.velocity.linear.x) / dt);
+                    sample.angular_acceleration = 0.5 * (previous.angular_acceleration +
+                        (wz - previous.velocity.angular.z) / dt);
+                }
+            }
+            velocity_sample_ = sample;
+        }
+
+        geometry_msgs::msg::TwistStamped measured;
+        measured.header.stamp = sample.stamp;
+        measured.header.frame_id = base_frame_;
+        measured.twist = sample.velocity;
+        measured_velocity_pub_->publish(measured);
     }
 
-    void sendLatestCommand()
+    void expireCommand()
     {
-        const auto command_period = std::chrono::duration<float>(command_period_);
-        while (running_.load())
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        if (command_expires_ != Clock::time_point{} && Clock::now() >= command_expires_)
         {
-            if (navigation_prepared_.load())
-            {
-                VelocityCommand command;
-                {
-                    std::lock_guard<std::mutex> lock(command_mutex_);
-                    command = latest_command_;
-                }
-                const bool sent = rover_command_->send_velocity(
-                    static_cast<float>(command.vx), 0.0f,
-                    static_cast<float>(command.wz), command_period.count());
-                if (!sent)
-                {
-                    setCommand(0.0, 0.0);
-                    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
-                                          "Rover velocity RPC failed; caching zero command");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                }
-            }
-            else
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            publishCommand(0.0, 0.0);
+            RCLCPP_WARN(get_logger(), "Planner command expired, sent zero velocity");
         }
     }
 
     void setCommand(double vx, double wz)
+    {
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        if (!stopping_)
+            publishCommand(vx, wz);
+    }
+
+    void publishCommand(double vx, double wz)
     {
         if (!std::isfinite(vx) || !std::isfinite(wz))
         {
             vx = 0.0;
             wz = 0.0;
         }
-        {
-            std::lock_guard<std::mutex> lock(command_mutex_);
-            latest_command_ = {vx, wz};
-        }
+        command_expires_ = (vx != 0.0 || wz != 0.0) ?
+            Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                std::chrono::duration<double>(2.0 * planner_period_)) : Clock::time_point{};
 
         geometry_msgs::msg::TwistStamped message;
         message.header.stamp = now();
         message.header.frame_id = base_frame_;
         message.twist.linear.x = vx;
         message.twist.angular.z = wz;
+        chassis_command_pub_->publish(message.twist);
         command_pub_->publish(message);
     }
 
@@ -314,21 +304,10 @@ private:
             route_segments_.clear();
             segment_index_ = 0;
             plan_manager_->reset();
-            setCommand(0.0, 0.0);
             return true;
         }
         if (!grid || plan.segments.empty())
             return false;
-        if (!navigation_prepared_.load())
-        {
-            if (!rover_command_->prepare_for_navigation())
-            {
-                RCLCPP_ERROR(get_logger(), "Cannot prepare Rover X1 for wheel-loco velocity commands");
-                return false;
-            }
-            navigation_prepared_.store(true);
-        }
-
         std::vector<std::vector<traj_opt::Pose2D>> segments;
         segments.reserve(plan.segments.size());
         try
@@ -365,7 +344,6 @@ private:
 
         std::string error;
         plan_manager_->reset();
-        plan_manager_->setMap(*grid);
         if (!plan_manager_->setPath(segments.front(), grid->frame_id, &error))
         {
             RCLCPP_ERROR(get_logger(), "Cannot install route segment: %s", error.c_str());
@@ -378,40 +356,23 @@ private:
         return true;
     }
 
-    bool makeRobotState(const std::string &map_frame, const RoverSample &sample,
+    bool makeRobotState(const std::string &map_frame, const VelocitySample &sample,
                         plan_manage::PlanarRobotState &state)
     {
         try
         {
+            // Localization publishes map -> odom in response to this same odometry sample.
             const auto transform = tf_buffer_.lookupTransform(
-                map_frame, base_frame_, tf2::TimePointZero);
+                map_frame, base_frame_, sample.stamp, rclcpp::Duration::from_seconds(0.02));
             state.pose.position = {transform.transform.translation.x,
                                    transform.transform.translation.y};
             state.pose.yaw = tf2::getYaw(transform.transform.rotation);
 
-            geometry_msgs::msg::Vector3Stamped body_velocity;
-            body_velocity.header.frame_id = velocity_frame_;
-            body_velocity.vector.x = sample.state.vx;
-            body_velocity.vector.y = sample.state.vy;
-            geometry_msgs::msg::Vector3Stamped base_velocity;
-            tf_buffer_.transform(body_velocity, base_velocity, base_frame_);
-            state.linear_velocity = base_velocity.vector.x;
-
-            geometry_msgs::msg::Vector3Stamped body_angular_velocity;
-            body_angular_velocity.header.frame_id = velocity_frame_;
-            body_angular_velocity.vector.z = sample.state.wz;
-            geometry_msgs::msg::Vector3Stamped base_angular_velocity;
-            tf_buffer_.transform(body_angular_velocity, base_angular_velocity, base_frame_);
-            state.angular_velocity = base_angular_velocity.vector.z;
-
-            geometry_msgs::msg::Vector3Stamped body_acceleration;
-            body_acceleration.header.frame_id = velocity_frame_;
-            body_acceleration.vector.x = sample.linear_acceleration;
-            geometry_msgs::msg::Vector3Stamped base_acceleration;
-            tf_buffer_.transform(body_acceleration, base_acceleration, base_frame_);
-            state.linear_acceleration = base_acceleration.vector.x;
+            state.linear_velocity = sample.velocity.linear.x;
+            state.angular_velocity = sample.velocity.angular.z;
+            state.linear_acceleration = sample.linear_acceleration;
             state.angular_acceleration = sample.angular_acceleration;
-            state.stamp_nanoseconds = now().nanoseconds();
+            state.stamp_nanoseconds = sample.stamp.nanoseconds();
             return true;
         }
         catch (const tf2::TransformException &error)
@@ -421,6 +382,13 @@ private:
                                  map_frame.c_str(), error.what());
             return false;
         }
+    }
+
+    void stopPlanning(const std::shared_ptr<const esdf::OccupancyGrid2D> &grid)
+    {
+        setCommand(0.0, 0.0);
+        if (grid && !grid->frame_id.empty())
+            publishTrajectory(nullptr, grid->frame_id);
     }
 
     void planOnce()
@@ -452,7 +420,7 @@ private:
             }
             catch (const std::exception &error)
             {
-                setCommand(0.0, 0.0);
+                stopPlanning(grid);
                 RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
                                       "Cannot build ESDF from local costmap: %s", error.what());
                 return;
@@ -463,7 +431,7 @@ private:
         {
             if (!installPlan(*pending_plan, grid))
             {
-                setCommand(0.0, 0.0);
+                stopPlanning(grid);
                 return;
             }
             installed_plan_revision_ = plan_revision;
@@ -471,35 +439,37 @@ private:
 
         if (!route_active_)
         {
-            setCommand(0.0, 0.0);
+            stopPlanning(grid);
             return;
         }
-        const Clock::time_point steady_now = Clock::now();
-        if (!grid || grid->frame_id.empty() ||
-            std::chrono::duration<double>(steady_now - map_received).count() > max_map_age_ ||
-            localization_frame.empty() ||
-            std::chrono::duration<double>(steady_now - pose_received).count() > max_pose_age_)
+        const auto have_fresh_map_and_pose = [&](Clock::time_point time) {
+            return grid && !grid->frame_id.empty() && !localization_frame.empty() &&
+                time - map_received <= std::chrono::duration<double>(max_map_age_) &&
+                time - pose_received <= std::chrono::duration<double>(max_pose_age_);
+        };
+        if (!have_fresh_map_and_pose(Clock::now()))
         {
-            setCommand(0.0, 0.0);
+            stopPlanning(grid);
             return;
         }
 
-        RoverSample sample;
+        std::optional<VelocitySample> sample;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
-            sample = rover_sample_;
+            sample = velocity_sample_;
         }
-        if (!sample.valid ||
-            std::chrono::duration<double>(steady_now - sample.received).count() > max_state_age_)
+        if (!sample || Clock::now() - sample->received > std::chrono::duration<double>(max_state_age_))
         {
-            setCommand(0.0, 0.0);
+            stopPlanning(grid);
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                 "Waiting for fresh odometry velocity");
             return;
         }
 
         plan_manage::PlanarRobotState state;
-        if (!makeRobotState(grid->frame_id, sample, state))
+        if (!makeRobotState(grid->frame_id, *sample, state))
         {
-            setCommand(0.0, 0.0);
+            stopPlanning(grid);
             return;
         }
 
@@ -512,15 +482,13 @@ private:
         {
             route_active_ = false;
             plan_manager_->reset();
-            setCommand(0.0, 0.0);
-            publishTrajectory(nullptr, grid->frame_id);
+            stopPlanning(grid);
             RCLCPP_ERROR(get_logger(), "Local planning threw an exception: %s", error.what());
             return;
         }
         if (result.segment_complete)
         {
-            setCommand(0.0, 0.0);
-            publishTrajectory(nullptr, grid->frame_id);
+            stopPlanning(grid);
             ++segment_index_;
             if (segment_index_ >= route_segments_.size())
             {
@@ -539,10 +507,16 @@ private:
         if (result.status == plan_manage::PlanStatus::InvalidInput ||
             result.status == plan_manage::PlanStatus::OptimizationFailed)
         {
-            setCommand(0.0, 0.0);
-            publishTrajectory(nullptr, grid->frame_id);
+            stopPlanning(grid);
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                                  "Local planning stopped: %s", result.message.c_str());
+            return;
+        }
+        const auto finished = Clock::now();
+        if (!have_fresh_map_and_pose(finished) ||
+            finished - sample->received > std::chrono::duration<double>(max_state_age_))
+        {
+            stopPlanning(grid);
             return;
         }
         setCommand(result.linear_velocity, result.angular_velocity);
@@ -551,16 +525,11 @@ private:
     }
 
     std::unique_ptr<plan_manage::PlanManager> plan_manager_;
-    std::unique_ptr<rover_x1_control::RoverClient> rover_command_;
-    std::unique_ptr<rover_x1_control::RoverClient> rover_state_;
     tf2_ros::Buffer tf_buffer_;
     tf2_ros::TransformListener tf_listener_;
 
     std::string base_frame_;
-    std::string velocity_frame_;
     double planner_period_ = 0.1;
-    double command_period_ = 0.01;
-    double state_poll_period_ = 0.01;
     double trajectory_visualization_period_ = 0.1;
     double max_pose_age_ = 0.5;
     double max_map_age_ = 1.0;
@@ -578,13 +547,10 @@ private:
     std::uint64_t installed_map_revision_ = 0;
 
     std::mutex state_mutex_;
-    RoverSample rover_sample_;
+    std::optional<VelocitySample> velocity_sample_;
     std::mutex command_mutex_;
-    VelocityCommand latest_command_;
-    std::atomic<bool> running_{true};
-    std::atomic<bool> navigation_prepared_{false};
-    std::thread state_thread_;
-    std::thread command_thread_;
+    Clock::time_point command_expires_{};
+    bool stopping_ = false;
 
     std::string route_id_;
     std::vector<std::vector<traj_opt::Pose2D>> route_segments_;
@@ -594,10 +560,14 @@ private:
     rclcpp::Subscription<RoutePlan>::SharedPtr plan_sub_;
     rclcpp::Subscription<OccupancyGrid>::SharedPtr costmap_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_;
+    rclcpp::Subscription<Odometry>::SharedPtr odometry_sub_;
+    rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr chassis_command_pub_;
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr command_pub_;
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr measured_velocity_pub_;
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr trajectory_pub_;
+    rclcpp::CallbackGroup::SharedPtr planner_group_;
     rclcpp::TimerBase::SharedPtr planner_timer_;
+    rclcpp::TimerBase::SharedPtr command_watchdog_;
 };
 
 } // namespace navapex::local_planner::ros2_adapter
@@ -606,11 +576,16 @@ int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
     auto node = std::make_shared<navapex::local_planner::ros2_adapter::LocalPlannerNode>();
+    const auto context = node->get_node_base_interface()->get_context();
+    context->add_pre_shutdown_callback([node = std::weak_ptr(node)] {
+        if (const auto planner = node.lock())
+            planner->stop();
+    });
     rclcpp::executors::MultiThreadedExecutor executor;
     executor.add_node(node);
     executor.spin();
     executor.remove_node(node);
-    node.reset();
-    rclcpp::shutdown();
+    if (rclcpp::ok(context))
+        rclcpp::shutdown(context);
     return 0;
 }

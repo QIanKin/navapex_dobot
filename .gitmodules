@@ -2,7 +2,3 @@
 	path = localization/FAST_LIO
 	url = https://github.com/QIanKin/FAST_LIO.git
 	branch = ROS2
-[submodule "robot_control/dobot_quad_sdk"]
-	path = robot_control/dobot_quad_sdk
-	url = https://github.com/QIanKin/dobot_quad_sdk.git
-	branch = main

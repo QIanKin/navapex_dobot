@@ -37,6 +37,7 @@ struct PlanManagerParams
     double max_rotation_acceleration = 1.5;
     double heading_gain = 0.8;
     double stopped_velocity_tolerance = 0.1;
+    double astar_clearance_margin = 0.05;
 
     static PlanManagerParams fromJson(const std::string &path = {});
 };
@@ -90,6 +91,7 @@ private:
     {
         std::vector<Eigen::Vector2d> points;
         std::vector<double> yaws;
+        std::string failure;
     };
 
     void updateProgress(const Eigen::Vector2d &position);

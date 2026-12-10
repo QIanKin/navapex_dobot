@@ -48,6 +48,8 @@ PlanManagerParams PlanManagerParams::fromJson(const std::string &path)
     params.yaw_tolerance = local.value("yaw_tolerance", params.yaw_tolerance);
     params.rotate_threshold = local.value("rotate_threshold", params.rotate_threshold);
     params.start_yaw_tolerance = local.value("start_yaw_tolerance", params.start_yaw_tolerance);
+    params.astar_clearance_margin = local.value("astar_clearance_margin",
+                                               params.astar_clearance_margin);
 
     const auto &control = json.at("control");
     params.control_period = control.value("period", params.control_period);
@@ -67,6 +69,8 @@ PlanManagerParams PlanManagerParams::fromJson(const std::string &path)
         throw std::invalid_argument("Plan manager parameters must be finite and positive");
     if (!std::isfinite(params.rotate_threshold) || params.rotate_threshold > kPi)
         throw std::invalid_argument("rotate_threshold must be finite and no greater than pi");
+    if (!std::isfinite(params.astar_clearance_margin) || params.astar_clearance_margin < 0.0)
+        throw std::invalid_argument("astar_clearance_margin must be finite and non-negative");
     return params;
 }
 
@@ -218,16 +222,15 @@ PlanManager::SearchPath PlanManager::searchLocalPath(const Eigen::Vector2d &star
 
     const auto &map = *occupancy_grid_;
     const double resolution = map.resolution;
-    const double footprint_radius = std::hypot(robot_model_.length() * 0.5,
-                                                robot_model_.width() * 0.5);
+    const double footprint_radius = robot_model_.width() * 0.5 + params_.astar_clearance_margin;
     const double c = std::cos(map.origin_yaw);
     const double s = std::sin(map.origin_yaw);
-    auto worldToGrid = [&](const Eigen::Vector2d &position) {
+    auto worldToGrid = [&](const Eigen::Vector2d &position) -> Eigen::Vector2d {
         const Eigen::Vector2d delta = position - Eigen::Vector2d(map.origin_x, map.origin_y);
         return Eigen::Vector2d(c * delta.x() + s * delta.y(),
                                -s * delta.x() + c * delta.y()) / resolution;
     };
-    auto cellCenter = [&](int x, int y) {
+    auto cellCenter = [&](int x, int y) -> Eigen::Vector2d {
         const Eigen::Vector2d local((x + 0.5) * resolution, (y + 0.5) * resolution);
         return Eigen::Vector2d(map.origin_x, map.origin_y) +
             Eigen::Vector2d(c * local.x() - s * local.y(), s * local.x() + c * local.y());
@@ -292,9 +295,16 @@ PlanManager::SearchPath PlanManager::searchLocalPath(const Eigen::Vector2d &star
     };
 
     int start_x = 0, start_y = 0, goal_x = 0, goal_y = 0;
-    if (!connect(start, start_x, start_y, false) ||
-        !connect(goal, goal_x, goal_y, allow_goal_relaxation))
+    if (!connect(start, start_x, start_y, false))
+    {
+        result.failure = "start cannot connect to a traversable cell";
         return result;
+    }
+    if (!connect(goal, goal_x, goal_y, allow_goal_relaxation))
+    {
+        result.failure = "lookahead cannot connect to a traversable cell";
+        return result;
+    }
 
     const std::size_t cell_count = static_cast<std::size_t>(map.width) * map.height;
     const int start_id = start_y * map.width + start_x;
@@ -586,7 +596,16 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
             if (local_path.points.size() < 2 || local_path.points.size() != local_path.yaws.size())
             {
                 result.status = PlanStatus::OptimizationFailed;
-                result.message = "Local A* could not connect the robot to the lookahead point";
+                double start_clearance = 0.0;
+                double lookahead_clearance = 0.0;
+                esdf_->query(position, start_clearance);
+                esdf_->query(result.lookahead.position, lookahead_clearance);
+                result.message = "Local A* could not connect the robot to the lookahead point (" +
+                    (local_path.failure.empty() ? "no path" : local_path.failure) +
+                    "). ESDF start " + std::to_string(start_clearance) +
+                    " m, lookahead " + std::to_string(lookahead_clearance) +
+                    " m, search radius " +
+                    std::to_string(robot_model_.width() * 0.5 + params_.astar_clearance_margin) + " m";
                 return result;
             }
 

@@ -27,6 +27,8 @@ Include `traj_opt/optimizer_interface.hpp` and link `NavapexLocalPlanner::Core`.
 
 The optimizer weights, solver settings, seed piece spacing, and collision sampling interval live in `traj_opt/config/ddr.json`. Robot dimensions, motion limits, and circle smoothing live in `robot_model/config/robot.json`.
 
+Local A* uses half the configured robot width plus `local.astar_clearance_margin` from `plan_manage/config/plan_manager.json`. The default width and margin give a 0.30 m search radius. DDR validates trajectories against the six-circle footprint.
+
 ## Full navigation launch
 
 `navapex_local_planner_ros/navapex_navigation.launch.py` starts the Rover localization launch, local elevation map, multi-floor scheduler, and DDR local planner. The launch defaults to the PCD referenced by `planning/schedule/map/stairs.yaml`. In this checkout that is `tmp/local_rviz/map.pcd`. The same file's SHA-256 matches the map hash recorded in `stairs.yaml`.

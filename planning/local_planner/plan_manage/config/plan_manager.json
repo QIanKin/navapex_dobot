@@ -1,5 +1,6 @@
 {
   "local": {
+    "astar_clearance_margin": 0.05,
     "lookahead_distance": 1.2,
     "waypoint_spacing": 0.4,
     "cruise_speed": 0.18,

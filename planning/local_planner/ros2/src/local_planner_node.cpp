@@ -78,6 +78,7 @@ public:
         planner_period_ = declare_parameter("planner_period", 0.1);
         command_period_ = declare_parameter("command_period", 0.01);
         state_poll_period_ = declare_parameter("state_poll_period", 0.01);
+        trajectory_visualization_period_ = declare_parameter("trajectory_visualization_period", 0.1);
         max_pose_age_ = declare_parameter("max_pose_age", 0.5);
         max_map_age_ = declare_parameter("max_map_age", 1.0);
         max_state_age_ = declare_parameter("max_state_age", 0.5);
@@ -85,6 +86,7 @@ public:
             !std::isfinite(planner_period_) || planner_period_ <= 0.0 ||
             !std::isfinite(command_period_) || command_period_ <= 0.0 ||
             !std::isfinite(state_poll_period_) || state_poll_period_ <= 0.0 ||
+            !std::isfinite(trajectory_visualization_period_) || trajectory_visualization_period_ <= 0.0 ||
             !std::isfinite(max_pose_age_) || max_pose_age_ <= 0.0 ||
             !std::isfinite(max_map_age_) || max_map_age_ <= 0.0 ||
             !std::isfinite(max_state_age_) || max_state_age_ <= 0.0)
@@ -105,6 +107,8 @@ public:
             "/local_planner/cmd_vel", rclcpp::QoS(10));
         measured_velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
             "/local_planner/measured_velocity", rclcpp::QoS(10));
+        trajectory_pub_ = create_publisher<nav_msgs::msg::Path>(
+            "/local_planner/optimized_trajectory", rclcpp::QoS(10));
 
         const auto planner_group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
         const auto planner_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -268,6 +272,37 @@ private:
         message.twist.linear.x = vx;
         message.twist.angular.z = wz;
         command_pub_->publish(message);
+    }
+
+    void publishTrajectory(const traj_opt::DDRTrajectory *trajectory,
+                           const std::string &frame_id)
+    {
+        nav_msgs::msg::Path path;
+        path.header.stamp = now();
+        path.header.frame_id = frame_id;
+        if (trajectory && !trajectory->empty() && !frame_id.empty())
+        {
+            const double duration = trajectory->duration();
+            if (std::isfinite(duration) && duration > 0.0)
+            {
+                const int intervals = std::max(1, static_cast<int>(std::ceil(
+                    duration / trajectory_visualization_period_)));
+                path.poses.reserve(static_cast<std::size_t>(intervals + 1));
+                for (int index = 0; index <= intervals; ++index)
+                {
+                    const double time = duration * index / intervals;
+                    const auto sample = trajectory->sample(time);
+                    geometry_msgs::msg::PoseStamped pose;
+                    pose.header = path.header;
+                    pose.pose.position.x = sample.pose.position.x();
+                    pose.pose.position.y = sample.pose.position.y();
+                    pose.pose.orientation.z = std::sin(sample.pose.yaw * 0.5);
+                    pose.pose.orientation.w = std::cos(sample.pose.yaw * 0.5);
+                    path.poses.push_back(std::move(pose));
+                }
+            }
+        }
+        trajectory_pub_->publish(path);
     }
 
     bool installPlan(const RoutePlan &plan,
@@ -478,12 +513,14 @@ private:
             route_active_ = false;
             plan_manager_->reset();
             setCommand(0.0, 0.0);
+            publishTrajectory(nullptr, grid->frame_id);
             RCLCPP_ERROR(get_logger(), "Local planning threw an exception: %s", error.what());
             return;
         }
         if (result.segment_complete)
         {
             setCommand(0.0, 0.0);
+            publishTrajectory(nullptr, grid->frame_id);
             ++segment_index_;
             if (segment_index_ >= route_segments_.size())
             {
@@ -503,11 +540,14 @@ private:
             result.status == plan_manage::PlanStatus::OptimizationFailed)
         {
             setCommand(0.0, 0.0);
+            publishTrajectory(nullptr, grid->frame_id);
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                                  "Local planning stopped: %s", result.message.c_str());
             return;
         }
         setCommand(result.linear_velocity, result.angular_velocity);
+        publishTrajectory(result.status == plan_manage::PlanStatus::Tracking ?
+            &result.trajectory : nullptr, grid->frame_id);
     }
 
     std::unique_ptr<plan_manage::PlanManager> plan_manager_;
@@ -521,6 +561,7 @@ private:
     double planner_period_ = 0.1;
     double command_period_ = 0.01;
     double state_poll_period_ = 0.01;
+    double trajectory_visualization_period_ = 0.1;
     double max_pose_age_ = 0.5;
     double max_map_age_ = 1.0;
     double max_state_age_ = 0.5;
@@ -555,6 +596,7 @@ private:
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_;
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr command_pub_;
     rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr measured_velocity_pub_;
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr trajectory_pub_;
     rclcpp::TimerBase::SharedPtr planner_timer_;
 };
 

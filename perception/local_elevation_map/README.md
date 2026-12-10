@@ -4,9 +4,9 @@
 
 ## 输入和坐标系
 
-- 当前 FAST-LIO 的 `/cloud_registered_body` 来自 `feats_undistort`，坐标系为雷达 IMU 的 `body`。当前 `/cloud_registered` 位于 `camera_init`，默认经过 0.5 m 体素下采样，适合回放检查 TF 和话题链路。
-- 定位启动后，节点用 `map` 的 Z 轴校平 `camera_init` 并发布静态 `camera_init → local_terrain`。`local_terrain` 与 `camera_init` 共用原点，初次校平的旋转固定在该定位会话内。点云和机身位置都用扫描时间查 TF。重新启动 FAST-LIO 开始新的定位会话时，也重启高程图节点。
-- 该版本直接在 2.5D 栅格内维护观测，基于单雷达和现有 FAST-LIO 输出。每格用最新一次达到点数门槛的扫描更新最低和最高点。窗口内历史值最多继承 1 秒，移出窗口即清除。
+- 当前 FAST-LIO 的 `/cloud_registered_body` 来自 `feats_undistort`，坐标系为雷达 IMU 的 `body`。当前 `/cloud_registered` 位于 `odom`，默认经过 0.5 m 体素下采样，适合回放检查 TF 和话题链路。
+- 定位成功后，节点用初次可用的 `map → odom` 的 Z 轴校平 `odom`，并发布静态 `odom → local_terrain`。`local_terrain` 与 `odom` 共用原点，后续地图定位修正独立更新 `map → odom`。高程图按扫描时间查询 `odom` 下的点云和机身位置。重新启动 FAST-LIO 开始新的里程计会话时，也重启高程图节点。
+- 在点云入栅格前按水平半径和竖直高度裁剪，默认保留距机身 0.40 至 4.0 m、高度 -1.20 至 +1.50 m 的点。2.5D 栅格用最新有效扫描的最低和最高点更新，每格默认至少需要 1 点。此前的观测默认保留 1 秒，移出窗口即清除。
 
 ## 规划与可视化接口
 
@@ -28,14 +28,15 @@
 
 `/perception/local_costmap` 发布 `nav_msgs/msg/OccupancyGrid`，与高程图共享 `local_terrain`、扫描时间戳、窗口和分辨率。消息的 `info.origin` 为窗口左下角，格子按 `data[y * width + x]` 排列。
 
-取每格的 `height_range` 和它与八邻域有效格之间的最大绝对高差，两者取最大值作为该格的高度代价依据。跨格高差影响边界两侧，涵盖上台阶和下落边缘。
+取每格的 `height_range` 和它与八邻域有效格之间的最大绝对高差。两者任一达到 `obstacle_height`，就将对应格标为占据。跨格高差影响边界两侧，涵盖上台阶和下落边缘。输出采用二值 OccupancyGrid 语义。
 
 | 值 | 含义 |
 | --- | --- |
-| `-1` | 未观测或观测已过期，包括近场裁剪造成的空白 |
-| `0` | 观测到的高度跨度和高差均在平地容差内 |
-| `1–99` | 超过平地容差，随高度差增大而提高代价 |
+| `-1` | 未观测、观测已过期或周围证据不足以补格 |
+| `0` | 已观测且低于障碍阈值，或符合邻域补格条件 |
 | `100` | 同格高度跨度或相邻高差达到障碍阈值 |
+
+二维代价图通过环形邻域搜索填补小缺口。第 1 圈需要对向可通行格支撑，第 2、3 圈需要四侧支撑。搜索中遇到占据格或支撑点高度差超过 8 cm 时停止。支撑点来自当次输出中有效的实测高程，补格结果只用于当前二维代价图。没有足够回波支撑的楼梯遮挡区保持未知。
 
 默认障碍阈值为 0.20 m。Rover X1 的实际跨越能力需实机确认。
 
@@ -59,7 +60,7 @@ source install/local_setup.bash
 ros2 launch local_elevation_map local_elevation_map.launch.py
 ```
 
-上机可检查话题频率和 `local_terrain` 的 TF，再在 RViz 比较平地、原地转身和台阶。观察平地代价是否接近零、达到阈值的台阶边缘是否为障碍，以及超时格是否回到未知。
+上机可检查话题频率和 `local_terrain` 的 TF，再在 RViz 比较平地、原地转身和台阶。查看平地的已观测格是否为 0、达到阈值的台阶边缘是否为 100，以及超时格是否回到 -1。
 
 ```bash
 ros2 topic hz /cloud_registered_body
@@ -68,17 +69,39 @@ ros2 topic hz /perception/local_costmap
 ros2 run tf2_ros tf2_echo local_terrain base_link
 ```
 
-启动参数默认值见表。可用 `ros2 run local_elevation_map local_elevation_map_node --ros-args -p 参数名:=值` 调整。
+关键参数可在启动时覆盖，例如楼梯回放时可检查上方裁剪范围为 1.5 m 时的效果。
+
+```bash
+ros2 launch local_elevation_map local_elevation_map.launch.py \
+  min_range:=0.40 max_range:=4.0 \
+  min_relative_z:=-1.20 max_relative_z:=1.50 \
+  obstacle_height:=0.20
+```
+
+参数默认值如下。
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
 | `length` | 8.0 m | 正方形窗口边长 |
 | `resolution` | 0.05 m | 栅格分辨率 |
-| `min_radius` | 0.40 m | 围绕 `base_link` 的水平近场裁剪半径，用于压制机身回波 |
-| `min_relative_z` / `max_relative_z` | -1.20 / +0.80 m | 点相对机身原点沿竖直轴的高度范围 |
-| `min_points_per_cell` | 2 | 单帧中更新一格所需的最少点数 |
+| `min_range` / `max_range` | 0.40 / 4.0 m | 相对 `base_link` 的水平距离裁剪范围 |
+| `min_relative_z` / `max_relative_z` | -1.20 / +1.50 m | 点相对 `base_link` 沿校平 Z 轴的高度裁剪范围 |
+| `min_points_per_cell` | 1 | 单帧中更新一格所需的最少点数 |
 | `observation_timeout` | 1.0 s | 没有新有效观测时的保留时长 |
 | `obstacle_height` | 0.20 m | 以障碍标记的最小格内跨度或相邻高差 |
-| `flat_height_tolerance` | 0.02 m | 归零的高度差容差 |
+| `fill_elevation_gaps` | true | 在二维代价图中填补有足够邻域支撑的小缺口 |
 
-用只录了 `/cloud_registered` 的定位包检查链路时，启动参数加 `use_sim_time:=true cloud_topic:=/cloud_registered min_points_per_cell:=1`，回放 `/tf`、`/tf_static`、`/cloud_registered` 并启用 `--clock`。只跑建图时，可在确认 `camera_init` 的 Z 方向符合精度要求后使用 `gravity_frame:=camera_init robot_frame:=body`。
+## 用楼梯 bag 重新生成 costmap
+
+在已安装新节点的 ROS 环境中，先启动高程图，再在另一终端回放点云和 TF。将 `BAG_DIR` 设为包含 `metadata.yaml` 的目录。RViz 的 `/perception/local_costmap` 由新版节点发布。
+
+```bash
+ros2 launch local_elevation_map local_elevation_map.launch.py use_sim_time:=true
+ros2 bag play "$BAG_DIR" --clock --topics /tf /tf_static /cloud_registered_body
+```
+
+对比补格效果时，用 `fill_elevation_gaps:=false` 和 `fill_elevation_gaps:=true` 分别重新跑一遍同一段 bag。每次从头播放前重启节点，查看同一时刻上楼方向的未知格。
+
+用只录了 `/cloud_registered` 的定位包检查链路时，启动参数加 `use_sim_time:=true cloud_topic:=/cloud_registered`，回放 `/tf`、`/tf_static`、`/cloud_registered` 并启用 `--clock`。只跑建图时，可在确认 `odom` 的 Z 方向符合精度要求后使用 `gravity_frame:=odom robot_frame:=body`。
+
+回放使用旧里程计帧名录制的包时，设置 `odom_frame` 为包内的实际帧名。

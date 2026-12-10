@@ -78,17 +78,18 @@ class LocalElevationMap : public rclcpp::Node
 public:
   LocalElevationMap()
   : Node("local_elevation_map"),
-    odom_frame_(declare_parameter<std::string>("odom_frame", "camera_init")),
+    odom_frame_(declare_parameter<std::string>("odom_frame", "odom")),
     robot_frame_(declare_parameter<std::string>("robot_frame", "base_link")),
     gravity_frame_(declare_parameter<std::string>("gravity_frame", "map")),
     terrain_frame_(declare_parameter<std::string>("terrain_frame", "local_terrain")),
-    min_radius_(declare_parameter("min_radius", 0.40)),
+    min_range_(declare_parameter("min_range", declare_parameter("min_radius", 0.40))),
+    max_range_(declare_parameter("max_range", 4.0)),
     min_relative_z_(declare_parameter("min_relative_z", -1.20)),
-    max_relative_z_(declare_parameter("max_relative_z", 0.80)),
+    max_relative_z_(declare_parameter("max_relative_z", 1.50)),
     observation_timeout_(declare_parameter("observation_timeout", 1.0)),
     obstacle_height_(declare_parameter("obstacle_height", 0.20)),
-    flat_height_tolerance_(declare_parameter("flat_height_tolerance", 0.02)),
-    min_points_(declare_parameter("min_points_per_cell", 2)),
+    fill_elevation_gaps_(declare_parameter("fill_elevation_gaps", true)),
+    min_points_(declare_parameter("min_points_per_cell", 1)),
     tf_buffer_(get_clock()), tf_listener_(tf_buffer_), terrain_tf_(this),
     grid_({"elevation", "surface_max", "height_range", "observation_count", "age"})
   {
@@ -98,16 +99,16 @@ public:
       terrain_frame_.empty() || terrain_frame_ == odom_frame_ || terrain_frame_ == robot_frame_ ||
       terrain_frame_ == gravity_frame_ ||
       !std::isfinite(length) || !std::isfinite(resolution) || resolution <= 0.0 || length < resolution ||
-      !std::isfinite(min_radius_) || min_radius_ < 0.0 || !std::isfinite(min_relative_z_) ||
+      !std::isfinite(min_range_) || min_range_ < 0.0 || !std::isfinite(max_range_) ||
+      max_range_ <= min_range_ || !std::isfinite(min_relative_z_) ||
       !std::isfinite(max_relative_z_) || max_relative_z_ <= min_relative_z_ ||
       !std::isfinite(observation_timeout_) || observation_timeout_ <= 0.0 || min_points_ < 1)
     {
       throw std::invalid_argument("Invalid local elevation map parameters");
     }
-    if (!std::isfinite(obstacle_height_) || !std::isfinite(flat_height_tolerance_) ||
-      flat_height_tolerance_ < 0.0 || obstacle_height_ <= flat_height_tolerance_)
+    if (!std::isfinite(obstacle_height_) || obstacle_height_ <= 0.0)
     {
-      throw std::invalid_argument("Require 0 <= flat_height_tolerance < obstacle_height");
+      throw std::invalid_argument("obstacle_height must be finite and positive");
     }
 
     grid_.setFrameId(terrain_frame_);
@@ -198,7 +199,8 @@ private:
     grid_.move(robot.head<2>());
     std::fill(observations_.begin(), observations_.end(), CellObservation{});
     const int rows = grid_.getSize().x();
-    const double min_radius_squared = min_radius_ * min_radius_;
+    const double min_range_squared = min_range_ * min_range_;
+    const double max_range_squared = max_range_ * max_range_;
 
     for (uint32_t row = 0; row < cloud->height; ++row) {
       for (uint32_t col = 0; col < cloud->width; ++col) {
@@ -215,7 +217,9 @@ private:
         const Eigen::Vector3d point = terrain_from_cloud * xyz.cast<double>();
         const Eigen::Vector3d relative = point - robot;
         grid_map::Index index;
-        if (relative.head<2>().squaredNorm() < min_radius_squared ||
+        const double horizontal_range_squared = relative.head<2>().squaredNorm();
+        if (horizontal_range_squared < min_range_squared ||
+          horizontal_range_squared > max_range_squared ||
           relative.z() < min_relative_z_ || relative.z() > max_relative_z_ ||
           !grid_.getIndex(point.head<2>(), index))
         {
@@ -235,7 +239,7 @@ private:
     last_stamp_ = stamp;
     grid_.setTimestamp(stamp.nanoseconds());
     map_pub_->publish(grid_map::GridMapRosConverter::toMessage(grid_));
-    publishCostmap(stamp);
+    publishCostmap(stamp, robot);
     if (cloud_pub_->get_subscription_count() > 0) {
       Cloud points;
       grid_map::GridMapRosConverter::toPointCloud(grid_, "elevation", points);
@@ -268,7 +272,7 @@ private:
     }
   }
 
-  void publishCostmap(const rclcpp::Time & stamp)
+  void publishCostmap(const rclcpp::Time & stamp, const Eigen::Vector3d & robot)
   {
     const int width = grid_.getSize().x();
     const int height = grid_.getSize().y();
@@ -300,12 +304,12 @@ private:
         grid_map::Index index;
         if (grid_.getIndex(center, index) && std::isfinite(elevation(index.x(), index.y()))) {
           costmap_elevations_[offset] = elevation(index.x(), index.y());
-          costmap.data[offset] = heightCost(height_range(index.x(), index.y()));
+          costmap.data[offset] = occupancyValue(height_range(index.x(), index.y()));
         }
       }
     }
 
-    // Test each pair once and apply its height cost to both sides of the edge.
+    // Test each pair once and apply the occupancy result to both sides of the edge.
     constexpr std::array<std::array<int, 2>, 4> neighbors = {{{1, 0}, {-1, 1}, {0, 1}, {1, 1}}};
     for (int y = 0; y < height; ++y) {
       for (int x = 0; x < width; ++x) {
@@ -325,31 +329,95 @@ private:
           if (!std::isfinite(adjacent)) {
             continue;
           }
-          const auto cost = heightCost(std::abs(adjacent - current));
+          const auto cost = occupancyValue(std::abs(adjacent - current));
           costmap.data[offset] = std::max(costmap.data[offset], cost);
           costmap.data[neighbor] = std::max(costmap.data[neighbor], cost);
         }
       }
     }
+    if (fill_elevation_gaps_) {
+      fillElevationGaps(costmap, origin, robot);
+    }
     costmap_pub_->publish(costmap);
   }
 
-  int8_t heightCost(double difference) const
+  void fillElevationGaps(
+    Costmap & costmap, const grid_map::Position & origin, const Eigen::Vector3d & robot) const
   {
-    if (difference >= obstacle_height_) {
-      return 100;
+    // Like D5, read each ring from the original observations for this map update.
+    const auto observed = costmap.data;
+    const int width = static_cast<int>(costmap.info.width);
+    const int height = static_cast<int>(costmap.info.height);
+    constexpr int search_cells = 3;
+    constexpr float max_support_height_diff = 0.08f;
+    const double resolution = grid_.getResolution();
+    const double min_range_squared = min_range_ * min_range_;
+    const double max_range_squared = max_range_ * max_range_;
+
+    for (int y = 1; y + 1 < height; ++y) {
+      for (int x = 1; x + 1 < width; ++x) {
+        const auto offset = static_cast<size_t>(y) * width + x;
+        if (observed[offset] != -1) {
+          continue;
+        }
+        const grid_map::Position relative = origin +
+          resolution * grid_map::Position(x + 0.5, y + 0.5) - robot.head<2>();
+        const double range_squared = relative.squaredNorm();
+        if (range_squared < min_range_squared || range_squared > max_range_squared) {
+          continue;
+        }
+
+        float lowest = std::numeric_limits<float>::infinity();
+        float highest = -std::numeric_limits<float>::infinity();
+        const int full_rings = std::min({search_cells, x, y, width - 1 - x, height - 1 - y});
+        for (int radius = 1; radius <= full_rings; ++radius) {
+          // Give each perimeter cell to one side, including corners.
+          std::array<bool, 4> support{};
+          bool has_obstacle = false;
+          for (int step = -radius; step < radius; ++step) {
+            const std::array<std::array<int, 2>, 4> ring = {{{step, -radius},
+              {radius, step}, {-step, radius}, {-radius, -step}}};
+            for (size_t side = 0; side < ring.size(); ++side) {
+              const int nx = x + ring[side][0];
+              const int ny = y + ring[side][1];
+              const auto neighbor = static_cast<size_t>(ny) * width + nx;
+              if (observed[neighbor] == 100) {
+                has_obstacle = true;
+              } else if (observed[neighbor] == 0) {
+                support[side] = true;
+                lowest = std::min(lowest, costmap_elevations_[neighbor]);
+                highest = std::max(highest, costmap_elevations_[neighbor]);
+              }
+            }
+          }
+          const float spread = highest - lowest;
+          if (has_obstacle || spread > max_support_height_diff || spread >= obstacle_height_) {
+            break;
+          }
+          const bool vertical_support = support[0] && support[2];
+          const bool horizontal_support = support[1] && support[3];
+          const bool surrounded = radius == 1 ? vertical_support || horizontal_support :
+            vertical_support && horizontal_support;
+          if (surrounded && lowest - robot.z() >= min_relative_z_ &&
+            highest - robot.z() <= max_relative_z_)
+          {
+            costmap.data[offset] = 0;
+            break;
+          }
+        }
+      }
     }
-    if (difference <= flat_height_tolerance_) {
-      return 0;
-    }
-    const double ratio = (difference - flat_height_tolerance_) /
-      (obstacle_height_ - flat_height_tolerance_);
-    return static_cast<int8_t>(std::clamp(std::lround(99.0 * ratio), 1L, 99L));
+  }
+
+  int8_t occupancyValue(double difference) const
+  {
+    return difference >= obstacle_height_ ? 100 : 0;
   }
 
   const std::string odom_frame_, robot_frame_, gravity_frame_, terrain_frame_;
-  const double min_radius_, min_relative_z_, max_relative_z_, observation_timeout_;
-  const double obstacle_height_, flat_height_tolerance_;
+  const double min_range_, max_range_, min_relative_z_, max_relative_z_, observation_timeout_;
+  const double obstacle_height_;
+  const bool fill_elevation_gaps_;
   const int min_points_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;

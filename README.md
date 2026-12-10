@@ -55,13 +55,14 @@ ros2 launch fast_lio2_bridge rover_mapping.launch.py
 ros2 service call /map_save std_srvs/srv/Trigger '{}'
 ```
 
-地图位于 `/home/robot/navapex_dobot/localization/map/map.pcd`。关闭建图后，把机器人放回建图起点附近，保持相近朝向并静置，启动定位。
+保存服务会返回实际 PCD 路径，默认按 `map_01.pcd`、`map_02.pcd` 编号。关闭建图后，机器人静置等待 IMU 初始化，并把返回的文件路径传给定位 launch。
 
 ```bash
-ros2 launch fast_lio2_bridge rover_localization.launch.py
+ros2 launch fast_lio2_bridge rover_localization.launch.py \
+  map_file_path:=/home/robot/navapex_dobot/localization/map/map_01.pcd
 ```
 
-指定其他地图时，在对应 launch 后加 `map_file_path:=/home/robot/navapex_dobot/localization/map/office.pcd`。雷达已经单独运行时加 `start_lidar:=false`。
+从建图起点附近、朝向相近的位置启动时，定位器用 PCD 的 `VIEWPOINT` 自动给初值。从别的位置启动时，在 RViz 的 `map` 坐标系里用 **2D Pose Estimate** 给出 `base_link` 的大致位置和朝向。定位成功后，定位器持续更新动态 `map → odom`，FAST-LIO 独立发布 `odom → body`。雷达已经单独运行时加 `start_lidar:=false`。
 
 在另一个背包终端分别检查话题，按 `Ctrl+C` 结束每次检查。
 
@@ -82,12 +83,12 @@ ssh -Y robot@192.168.0.196
 printenv DISPLAY
 ```
 
-背包使用默认参数启动时，在同一网络上的电脑打开 RViz。定位时把命令末尾的 `camera_init` 改为 `map`。
+背包使用默认参数启动时，在同一网络上的电脑打开 RViz。定位时把命令末尾的 `odom` 改为 `map`。
 
 ```bash
 source /opt/ros/humble/setup.bash
 export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-ros2 run rviz2 rviz2 -d '/home/zhanghechao/桌面/Navapex_dobot/localization/FAST_LIO/rviz/fastlio.rviz' -f camera_init
+ros2 run rviz2 rviz2 -d '/home/zhanghechao/桌面/Navapex_dobot/localization/FAST_LIO/rviz/fastlio.rviz' -f odom
 ```
 
 `/Laser_map` 显示地图，`/cloud_registered` 显示实时点云。查看保存后的清理效果时，打开定位模式，在 RViz 中隐藏 `CloudRegistered`。

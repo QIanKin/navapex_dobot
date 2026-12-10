@@ -8,7 +8,7 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def launch_rviz(context):
-    fixed_frame = 'map' if IfCondition(LaunchConfiguration('localization_mode')).evaluate(context) else 'camera_init'
+    fixed_frame = 'map' if IfCondition(LaunchConfiguration('localization_mode')).evaluate(context) else 'odom'
     config = PathJoinSubstitution([FindPackageShare('fast_lio'), 'rviz', 'fastlio.rviz'])
     return [Node(
         package='rviz2',

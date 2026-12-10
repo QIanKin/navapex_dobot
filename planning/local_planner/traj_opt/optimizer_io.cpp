@@ -29,7 +29,7 @@ Eigen::Vector2d DDRTrajectory::integratePosition(double requested_time) const
     const int intervals = std::max(1, static_cast<int>(std::ceil(time / integration_step_)));
     const double step = time / intervals;
     Eigen::Vector2d position = start_pose_.position;
-    auto flowAt = [this](double t) {
+    auto flowAt = [this](double t) -> Eigen::Vector2d {
         const Eigen::Vector2d state = sigma_.getPos(t);
         const Eigen::Vector2d velocity = sigma_.getVel(t);
         return velocity.y() * Eigen::Vector2d(std::cos(state.x()), std::sin(state.x()));

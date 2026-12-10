@@ -658,7 +658,7 @@ Validation validateTrajectory(const poly_traj::Trajectory<2> &sigma,
     const double step = std::min(params.collision_sample_step, esdf_step);
     Eigen::Vector2d position = input.start.pose.position;
 
-    auto flowAt = [&sigma](double time) {
+    auto flowAt = [&sigma](double time) -> Eigen::Vector2d {
         const Eigen::Vector2d state = sigma.getPos(time);
         const Eigen::Vector2d velocity = sigma.getVel(time);
         return velocity.y() * Eigen::Vector2d(std::cos(state.x()), std::sin(state.x()));

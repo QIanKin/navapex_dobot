@@ -34,6 +34,7 @@ def generate_launch_description():
             description='PCD path. Defaults to localization/map/map.pcd in the source checkout.',
         ),
         DeclareLaunchArgument('localization_mode', default_value='false'),
+        DeclareLaunchArgument('publish_odom_tf', default_value='true'),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument(
             'start_lidar', default_value='true',
@@ -59,6 +60,7 @@ def generate_launch_description():
                     'rviz': 'false',
                     'map_file_path': LaunchConfiguration('map_file_path'),
                     'localization_mode': LaunchConfiguration('localization_mode'),
+                    'publish_odom_tf': LaunchConfiguration('publish_odom_tf'),
                     'use_sim_time': LaunchConfiguration('use_sim_time'),
                 }.items(),
             ),

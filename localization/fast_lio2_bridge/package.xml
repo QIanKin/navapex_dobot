@@ -16,4 +16,5 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>livox_lidar_node</exec_depend>
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
 </package>

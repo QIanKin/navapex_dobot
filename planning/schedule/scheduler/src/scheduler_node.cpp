@@ -13,6 +13,9 @@
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "schedule_scheduler/msg/route_plan.hpp"
+#include "tf2/exceptions.h"
+#include "tf2_ros/buffer.h"
+#include "tf2_ros/transform_listener.h"
 
 #include "route.hpp"
 
@@ -64,14 +67,15 @@ class Scheduler : public rclcpp::Node
 {
 public:
   Scheduler()
-  : Node("schedule_scheduler")
+  : Node("schedule_scheduler"), tf_buffer_(get_clock()), tf_listener_(tf_buffer_)
   {
     const auto directory = declare_parameter<std::string>("map_dir",
       ament_index_cpp::get_package_share_directory("schedule_scheduler") + "/map");
     const auto pose_topic = declare_parameter<std::string>("pose_topic", "/localization/pose");
     const auto goal_topic = declare_parameter<std::string>("goal_topic", "/goal_pose");
+    base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
     const double radius = declare_parameter("robot_radius", std::hypot(0.45, 0.25));
-    pose_z_offset_ = declare_parameter("pose_z_offset", 0.60);
+    pose_z_offset_ = declare_parameter("pose_z_offset", 0.49);
     project_goal_to_floor_ = declare_parameter("project_goal_to_floor", false);
     const double floor_z_tolerance = declare_parameter("floor_z_tolerance", 0.45);
     const double stair_lateral_tolerance = declare_parameter("stair_lateral_tolerance", 0.60);
@@ -84,7 +88,9 @@ public:
         throw std::invalid_argument("radius, tolerances and max_pose_age must be positive");
       }
     }
-    if (!std::isfinite(pose_z_offset_)) {throw std::invalid_argument("invalid pose_z_offset");}
+    if (base_frame_.empty() || !std::isfinite(pose_z_offset_)) {
+      throw std::invalid_argument("invalid base_frame or pose_z_offset");
+    }
     planner_ = std::make_unique<RoutePlanner>(directory, radius, floor_z_tolerance,
       stair_lateral_tolerance, stair_z_tolerance);
 
@@ -95,8 +101,8 @@ public:
       [this](const PoseStamped & pose) {on_pose(pose);});
     goal_sub_ = create_subscription<PoseStamped>(goal_topic, rclcpp::QoS(10),
       [this](const PoseStamped & goal) {on_goal(goal);});
-    RCLCPP_INFO(get_logger(), "Loaded %s in %s; planning radius %.2f m, body z offset %.2f m",
-      directory.c_str(), planner_->frame().c_str(), radius, pose_z_offset_);
+    RCLCPP_INFO(get_logger(), "Loaded %s in %s; planning radius %.2f m, %s ground z offset %.2f m",
+      directory.c_str(), planner_->frame().c_str(), radius, base_frame_.c_str(), pose_z_offset_);
   }
 
 private:
@@ -108,12 +114,34 @@ private:
 
   void on_pose(const PoseStamped & message)
   {
-    if (message.header.frame_id != planner_->frame()) {return;}
-    const auto pose = read_pose(message, pose_z_offset_);
-    if (!pose) {return;}
-    pose_ = pose;
-    pose_received_ = Clock::now();
-    if (goal_ && waiting_for_pose_) {compute_plan();}
+    if (message.header.frame_id != planner_->frame()) {
+      pose_.reset();
+      return;
+    }
+
+    try {
+      const auto transform = tf_buffer_.lookupTransform(
+        planner_->frame(), base_frame_, rclcpp::Time(message.header.stamp));
+      const auto & position = transform.transform.translation;
+      PoseStamped base_pose;
+      base_pose.pose.position.x = position.x;
+      base_pose.pose.position.y = position.y;
+      base_pose.pose.position.z = position.z;
+      base_pose.pose.orientation = transform.transform.rotation;
+      const auto pose = read_pose(base_pose, pose_z_offset_);
+      if (!pose) {
+        pose_.reset();
+        return;
+      }
+      pose_ = pose;
+      pose_received_ = Clock::now();
+      if (goal_ && waiting_for_pose_) {compute_plan();}
+    } catch (const tf2::TransformException & error) {
+      pose_.reset();
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+        "Cannot get %s pose in %s at localization timestamp: %s",
+        base_frame_.c_str(), planner_->frame().c_str(), error.what());
+    }
   }
 
   void on_goal(const PoseStamped & message)
@@ -180,9 +208,12 @@ private:
   }
 
   std::unique_ptr<RoutePlanner> planner_;
+  tf2_ros::Buffer tf_buffer_;
+  tf2_ros::TransformListener tf_listener_;
   std::optional<Pose> pose_, goal_;
   Clock::time_point pose_received_;
   double pose_z_offset_, max_pose_age_;
+  std::string base_frame_;
   bool project_goal_to_floor_;
   bool waiting_for_pose_{false};
   std::string plan_id_;

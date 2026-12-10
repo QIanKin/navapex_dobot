@@ -52,7 +52,7 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 
 | 接口 | 类型 | 用法 |
 | --- | --- | --- |
-| `/localization/pose` | `geometry_msgs/msg/PoseStamped` | FAST-LIO 的 `map` 定位。节点减去 `pose_z_offset` 后，用地面 XYZ 匹配楼层、平台或楼梯。 |
+| `/localization/pose` | `geometry_msgs/msg/PoseStamped` | FAST-LIO 的 `map` 下 `body` 位姿和时间戳。调度器按该时间戳查询 TF 中的 `map → base_link`，再减去 `pose_z_offset` 得到地面高度并匹配楼层、平台或楼梯。 |
 | `/goal_pose` | `geometry_msgs/msg/PoseStamped` | `map` 下目标地面的 XYZ 和目标朝向。样例一楼参考 Z 为 -0.73 m，二楼为 3.31 m。 |
 | `/schedule/plan` | `schedule_scheduler/msg/RoutePlan` | 一次性发布 `plan_id`、计算状态和按顺序排列的平面路径段。 |
 | `/schedule/path` | `nav_msgs/msg/Path` | 整条路线的折线，RViz 预览配置已订阅。 |
@@ -64,7 +64,8 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 ## 规划参数
 
 - `robot_radius` 默认按 0.90 × 0.50 m 矩形 footprint 的外接圆设置。移动检查圆形足迹及沿线扫过的栅格，未知格按障碍处理。
-- `pose_z_offset` 默认 0.60 m，依据样例 FAST-LIO 回放估计。输入已经是支撑面高度时可设为 `0.0`。
+- `base_frame` 默认 `base_link`。必须存在与定位消息时间戳对应的 `map → base_link` TF。
+- `pose_z_offset` 默认 0.49 m。它由样例回放的 `body` 地面偏移约 0.60 m 减去静态 `body → base_link` 的 Z 平移 0.11136 m 得到。更换机体坐标外参或底盘高度后需重新校准。输入已经是支撑面高度时可设为 `0.0`。
 - `floor_z_tolerance` 默认 0.45 m。楼梯识别同时检查梯段范围、到中心线的横向距离和高度差。收到新目标时定位暂缺或超过 `max_pose_age`，计划状态为 `WAITING_FOR_POSE`。
 - 同层使用八邻域 A* 且禁止斜切障碍角，算法参考本机 NavApex 的栅格搜索。跨层在主楼层优先选步行距离最近且全程可达的入口。在平台或楼梯上优先减少剩余梯段数，避免为了走最近的入口折回整层。楼梯端点之间的平地路线在启动时计算。
 

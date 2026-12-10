@@ -24,6 +24,7 @@ target_link_libraries(local_planner_node
   NavapexLocalPlanner::Core rover_x1_control)
 
 install(TARGETS local_planner_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(FILES
   ../plan_manage/config/plan_manager.json
   ../traj_opt/config/ddr.json

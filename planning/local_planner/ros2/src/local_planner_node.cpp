@@ -102,12 +102,10 @@ public:
             [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {onPose(*message);});
 
         const auto planner_group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-        rclcpp::TimerBase::Options timer_options;
-        timer_options.callback_group = planner_group;
         const auto planner_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::duration<double>(planner_period_));
         planner_timer_ = create_wall_timer(planner_period,
-            std::bind(&LocalPlannerNode::planOnce, this), timer_options);
+            std::bind(&LocalPlannerNode::planOnce, this), planner_group);
 
         state_thread_ = std::thread(&LocalPlannerNode::pollRobotState, this);
         command_thread_ = std::thread(&LocalPlannerNode::sendLatestCommand, this);
@@ -121,7 +119,11 @@ public:
         if (command_thread_.joinable()) command_thread_.join();
         if (state_thread_.joinable()) state_thread_.join();
         if (navigation_prepared_.load() && rover_command_)
+        {
+            rover_command_->send_velocity(0.0f, 0.0f, 0.0f,
+                                          static_cast<float>(command_period_));
             rover_command_->stop_navigation();
+        }
     }
 
 private:
@@ -223,7 +225,12 @@ private:
                     static_cast<float>(command.vx), 0.0f,
                     static_cast<float>(command.wz), command_period.count());
                 if (!sent)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                {
+                    setCommand(0.0, 0.0);
+                    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
+                                          "Rover velocity RPC failed; caching zero command");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
             }
             else
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -439,7 +446,19 @@ private:
             return;
         }
 
-        const plan_manage::PlanManagerResult result = plan_manager_->update(state);
+        plan_manage::PlanManagerResult result;
+        try
+        {
+            result = plan_manager_->update(state);
+        }
+        catch (const std::exception &error)
+        {
+            route_active_ = false;
+            plan_manager_->reset();
+            setCommand(0.0, 0.0);
+            RCLCPP_ERROR(get_logger(), "Local planning threw an exception: %s", error.what());
+            return;
+        }
         if (result.segment_complete)
         {
             setCommand(0.0, 0.0);

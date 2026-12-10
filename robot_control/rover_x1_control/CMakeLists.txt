@@ -49,3 +49,8 @@ target_link_libraries(rover_x1_control PRIVATE
     PkgConfig::GRPC protobuf::libprotobuf Threads::Threads
 )
 set_target_properties(rover_x1_control PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_executable(rover_keyboard_test tools/keyboard_velocity_test.cpp)
+target_compile_features(rover_keyboard_test PRIVATE cxx_std_17)
+target_compile_options(rover_keyboard_test PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(rover_keyboard_test PRIVATE rover_x1_control)

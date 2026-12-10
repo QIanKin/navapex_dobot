@@ -3,6 +3,7 @@
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -100,6 +101,10 @@ public:
         pose_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
             pose_topic, rclcpp::SensorDataQoS(),
             [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {onPose(*message);});
+        command_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
+            "/local_planner/cmd_vel", rclcpp::QoS(10));
+        measured_velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
+            "/local_planner/measured_velocity", rclcpp::QoS(10));
 
         const auto planner_group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
         const auto planner_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -199,6 +204,14 @@ private:
                 sample.angular_acceleration = filtered_angular_acceleration;
                 sample.received = now;
                 sample.valid = true;
+
+                geometry_msgs::msg::TwistStamped message;
+                message.header.stamp = this->now();
+                message.header.frame_id = velocity_frame_;
+                message.twist.linear.x = measured.vx;
+                message.twist.linear.y = measured.vy;
+                message.twist.angular.z = measured.wz;
+                measured_velocity_pub_->publish(message);
             }
 
             {
@@ -244,8 +257,17 @@ private:
             vx = 0.0;
             wz = 0.0;
         }
-        std::lock_guard<std::mutex> lock(command_mutex_);
-        latest_command_ = {vx, wz};
+        {
+            std::lock_guard<std::mutex> lock(command_mutex_);
+            latest_command_ = {vx, wz};
+        }
+
+        geometry_msgs::msg::TwistStamped message;
+        message.header.stamp = now();
+        message.header.frame_id = base_frame_;
+        message.twist.linear.x = vx;
+        message.twist.angular.z = wz;
+        command_pub_->publish(message);
     }
 
     bool installPlan(const RoutePlan &plan,
@@ -531,6 +553,8 @@ private:
     rclcpp::Subscription<RoutePlan>::SharedPtr plan_sub_;
     rclcpp::Subscription<OccupancyGrid>::SharedPtr costmap_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr pose_sub_;
+    rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr command_pub_;
+    rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr measured_velocity_pub_;
     rclcpp::TimerBase::SharedPtr planner_timer_;
 };
 

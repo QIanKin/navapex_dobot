@@ -65,7 +65,7 @@ source install/local_setup.bash
 
 ros2 launch navapex_local_planner_ros navapex_navigation.launch.py \
   map_file_path:="$PWD/localization/map/map.pcd" \
-  pose_z_offset:=0.49 obstacle_height:=0.20 \
+  pose_z_offset:=0.49 obstacle_height:=0.20 robot_radius:=0.25 \
   trajectory_visualization_period:=0.1
 ```
 

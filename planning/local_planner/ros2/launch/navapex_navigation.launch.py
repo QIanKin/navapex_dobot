@@ -49,6 +49,7 @@ def generate_launch_description():
         DeclareLaunchArgument("pose_topic", default_value="/localization/pose"),
         DeclareLaunchArgument("goal_topic", default_value="/goal_pose"),
         DeclareLaunchArgument("pose_z_offset", default_value="0.49"),
+        DeclareLaunchArgument("robot_radius", default_value="0.25"),
         DeclareLaunchArgument("obstacle_height", default_value="0.20"),
         DeclareLaunchArgument("trajectory_visualization_period", default_value="0.1"),
         DeclareLaunchArgument(
@@ -89,6 +90,7 @@ def generate_launch_description():
                 "goal_topic": goal_topic,
                 "base_frame": "base_link",
                 "pose_z_offset": ParameterValue(pose_z_offset, value_type=float),
+                "robot_radius": ParameterValue(LaunchConfiguration("robot_radius"), value_type=float),
             }],
         ),
         Node(

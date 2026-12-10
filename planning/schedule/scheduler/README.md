@@ -64,7 +64,7 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 
 ## 规划参数
 
-- `robot_radius` 默认按 0.90 × 0.50 m 矩形 footprint 的外接圆设置。移动检查圆形足迹及沿线扫过的栅格，未知格按障碍处理。
+- `robot_radius` 是全局调度用的圆形足迹半径，默认 0.25 m。移动检查圆形足迹及沿线扫过的栅格，未知格按障碍处理。DDR 局部规划仍用 0.90 × 0.50 m 的六圆矩形模型。
 - `base_frame` 默认 `base_link`。`pose_child_frame` 默认 `body`，表示定位消息描述的机体坐标系。如果输入直接描述 `base_link` 位姿，可将两者设为相同值。
 - `pose_z_offset` 默认 0.49 m。它由样例回放的 `body` 地面偏移约 0.60 m 减去静态 `body → base_link` 的 Z 平移 0.11136 m 得到。更换机体坐标外参或底盘高度后需重新校准。输入已经是支撑面高度时可设为 `0.0`。
 - `floor_z_tolerance` 默认 0.45 m。楼梯识别同时检查梯段范围、到中心线的横向距离和高度差。收到新目标时定位暂缺或超过 `max_pose_age`，计划状态为 `WAITING_FOR_POSE`。

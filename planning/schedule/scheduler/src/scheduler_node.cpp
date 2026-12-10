@@ -112,7 +112,7 @@ public:
     const auto goal_id_topic = declare_parameter<std::string>("goal_id_topic", "/schedule/goal_id");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
     pose_child_frame_ = declare_parameter<std::string>("pose_child_frame", "body");
-    const double radius = declare_parameter("robot_radius", 0.25);
+    const double radius = declare_parameter("robot_radius", 0.30);
     pose_z_offset_ = declare_parameter("pose_z_offset", 0.49);
     project_goal_to_floor_ = declare_parameter("project_goal_to_floor", false);
     const double floor_z_tolerance = declare_parameter("floor_z_tolerance", 0.45);

@@ -49,7 +49,7 @@ def generate_launch_description():
         DeclareLaunchArgument("pose_topic", default_value="/localization/pose"),
         DeclareLaunchArgument("goal_topic", default_value="/goal_pose"),
         DeclareLaunchArgument("pose_z_offset", default_value="0.49"),
-        DeclareLaunchArgument("robot_radius", default_value="0.25"),
+        DeclareLaunchArgument("robot_radius", default_value="0.30"),
         DeclareLaunchArgument("obstacle_height", default_value="0.20"),
         DeclareLaunchArgument("trajectory_visualization_period", default_value="0.1"),
         DeclareLaunchArgument(

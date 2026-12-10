@@ -114,6 +114,13 @@ RoutePlanner::RoutePlanner(
   }
 }
 
+std::optional<double> RoutePlanner::floor_height(const std::string & id) const
+{
+  const auto floor = floors_.find(id);
+  if (floor == floors_.end()) {return std::nullopt;}
+  return floor->second.height;
+}
+
 std::string RoutePlanner::locate_floor(Pose pose) const
 {
   double best = std::numeric_limits<double>::infinity();

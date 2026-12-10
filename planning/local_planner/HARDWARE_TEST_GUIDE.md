@@ -99,7 +99,7 @@ ros2 bag record -s sqlite3 -o "$BAG_DIR" \
   /localization/pose /localization/status \
   /perception/local_elevation_map /perception/local_elevation_cloud \
   /perception/local_costmap \
-  /goal_pose /schedule/plan /schedule/path \
+  /schedule/goal_id /goal_pose /schedule/plan /schedule/path \
   /local_planner/optimized_trajectory \
   /planner/vel_cmd /local_planner/cmd_vel /local_planner/measured_velocity
 ```
@@ -108,14 +108,13 @@ ros2 bag record -s sqlite3 -o "$BAG_DIR" \
 
 ## 6. 发送 10 号目标
 
-在第三个终端发布一楼 10 号点。目标使用 `map` 坐标，楼层高度 `z=-0.73` 用于调度器选楼层，局部执行按平面 XY 路径跟踪。
+在第三个终端发布点位编号。调度器根据 `planning/schedule/map/goals.yaml` 查找坐标、楼层和朝向，楼层高度取自同目录的 `stairs.yaml`。
 
 ```bash
 source /opt/ros/humble/setup.bash
 source /home/robot/robot_controller_release/ros2_packages/setup.bash
 source /home/robot/navapex_dobot/install/local_setup.bash
-ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
-  "{header: {frame_id: map}, pose: {position: {x: 0.0, y: 4.8, z: -0.73}, orientation: {w: 1.0}}}"
+ros2 topic pub --once /schedule/goal_id std_msgs/msg/UInt8 '{data: 10}'
 ```
 
 10 号是主走廊起点。如果机器狗当前已经在该坐标附近，规划器会判定目标已到达，因此不会产生明显移动。轨迹话题可用下面命令查看发布频率。

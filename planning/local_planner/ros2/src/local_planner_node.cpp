@@ -95,7 +95,7 @@ public:
         odometry_sub_ = create_subscription<Odometry>(odometry_topic, rclcpp::SensorDataQoS().keep_last(1),
             [this](Odometry::ConstSharedPtr message) {onOdometry(*message);});
         chassis_command_pub_ = create_publisher<geometry_msgs::msg::Twist>(
-            command_topic, rclcpp::QoS(1).reliable().volatile_durability());
+            command_topic, rclcpp::QoS(1).reliable().durability_volatile());
         command_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(
             "/local_planner/cmd_vel", rclcpp::QoS(10));
         measured_velocity_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(

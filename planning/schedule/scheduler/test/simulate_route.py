@@ -168,7 +168,7 @@ def main():
     parser.add_argument("--map-dir", type=Path, required=True)
     args = parser.parse_args()
     graph = yaml.safe_load((args.map_dir / "stairs.yaml").read_text(encoding="utf-8"))
-    goals = yaml.safe_load(Path(__file__).with_name("goals.yaml").read_text(encoding="utf-8"))
+    goals = yaml.safe_load((args.map_dir / "goals.yaml").read_text(encoding="utf-8"))
 
     rclpy.init()
     node = RouteSimulation(graph, goals)

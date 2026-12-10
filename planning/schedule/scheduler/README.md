@@ -44,7 +44,7 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 | 10 | 一楼起点（主走廊） | (0.0, 4.8) |
 | 11 | 一楼地图原点 | (0.0, 0.0) |
 
-编号、坐标和目标朝向定义在 `test/goals.yaml`，高度取自地图的楼层配置。RViz 在稀疏点云上显示编号、红色全局路线、黄色目标朝向和橙色楼梯朝向。
+正式调度器与 RViz 测试共用 `planning/schedule/map/goals.yaml`。表里定义编号、坐标、楼层和目标朝向，高度取自同目录的 `stairs.yaml`。RViz 在稀疏点云上显示编号、红色全局路线、黄色目标朝向和橙色楼梯朝向。
 
 模拟机器人从一楼主走廊的 10 号点起步。地图原点附近的通道在 0.40 m 半径下与主走廊断开。规划成功后，蓝色机器人标记立即移动到目标，当前路线继续显示，下一次规划从到达的位置出发。发送 10 可回到起点。关闭测试窗口会停止这些节点。使用 `SCHEDULE_TEST_ROS_DOMAIN_ID` 更改测试域时，发布编号的终端也要使用同一域。
 
@@ -53,6 +53,7 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 | 接口 | 类型 | 用法 |
 | --- | --- | --- |
 | `/localization/pose` | `geometry_msgs/msg/PoseStamped` | FAST-LIO 的 `map` 下 `body` 位姿和时间戳。调度器按该时间戳查询 TF 中的 `map → base_link`，再减去 `pose_z_offset` 得到地面高度并匹配楼层、平台或楼梯。 |
+| `/schedule/goal_id` | `std_msgs/msg/UInt8` | 真机预设点位编号。默认从 `map_dir` 下的 `goals.yaml` 查表，未知编号返回 `FAILED`。 |
 | `/goal_pose` | `geometry_msgs/msg/PoseStamped` | `map` 下目标地面的 XYZ 和目标朝向。样例一楼参考 Z 为 -0.73 m，二楼为 3.31 m。 |
 | `/schedule/plan` | `schedule_scheduler/msg/RoutePlan` | 一次性发布 `plan_id`、计算状态和按顺序排列的平面路径段。 |
 | `/schedule/path` | `nav_msgs/msg/Path` | 整条路线的折线，RViz 预览配置已订阅。 |
@@ -69,7 +70,13 @@ ros2 topic pub --once /schedule/test/goal_id std_msgs/msg/UInt8 '{data: 1}'
 - `floor_z_tolerance` 默认 0.45 m。楼梯识别同时检查梯段范围、到中心线的横向距离和高度差。收到新目标时定位暂缺或超过 `max_pose_age`，计划状态为 `WAITING_FOR_POSE`。
 - 同层使用八邻域 A* 且禁止斜切障碍角，算法参考本机 NavApex 的栅格搜索。跨层在主楼层优先选步行距离最近且全程可达的入口。在平台或楼梯上优先减少剩余梯段数，避免为了走最近的入口折回整层。楼梯端点之间的平地路线在启动时计算。
 
-向正在运行的节点发送一个二楼目标：
+向正在运行的调度器发送 10 号点位。
+
+```bash
+ros2 topic pub --once /schedule/goal_id std_msgs/msg/UInt8 '{data: 10}'
+```
+
+向自定义坐标导航时使用 `/goal_pose`。
 
 ```bash
 ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \

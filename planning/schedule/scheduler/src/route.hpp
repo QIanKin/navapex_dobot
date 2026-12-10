@@ -33,6 +33,7 @@ public:
     double stair_lateral_tolerance, double stair_vertical_tolerance);
 
   const std::string & frame() const {return frame_;}
+  std::optional<double> floor_height(const std::string & id) const;
   std::string locate_floor(Pose pose) const;
   std::vector<Segment> plan(Pose start, Pose goal, bool project_goal_to_floor = false) const;
   std::optional<Segment> walk(Pose from, Pose to, const std::string & floor) const;

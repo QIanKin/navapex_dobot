@@ -1,4 +1,4 @@
-# Positions and yaw in the map frame. Z comes from the selected floor in stairs.yaml.
+# Preset goals in the map frame. Z comes from the selected floor in stairs.yaml.
 1:  {name: 二楼东走廊, floor: floor_2, x: 10.0, y: 4.0, yaw: 0.0}
 2:  {name: 二楼中段走廊, floor: floor_2, x: -15.0, y: 4.6, yaw: 3.141593}
 3:  {name: 二楼西走廊, floor: floor_2, x: -39.0, y: 4.8, yaw: 3.141593}

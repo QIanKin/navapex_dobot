@@ -1,6 +1,10 @@
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -13,9 +17,11 @@
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "schedule_scheduler/msg/route_plan.hpp"
+#include "std_msgs/msg/u_int8.hpp"
 #include "tf2/exceptions.h"
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
+#include "yaml-cpp/yaml.h"
 
 #include "route.hpp"
 
@@ -27,7 +33,36 @@ using PoseStamped = geometry_msgs::msg::PoseStamped;
 using Path = nav_msgs::msg::Path;
 using RoutePlan = schedule_scheduler::msg::RoutePlan;
 using RouteSegment = schedule_scheduler::msg::RouteSegment;
+using GoalId = std_msgs::msg::UInt8;
 using Clock = std::chrono::steady_clock;
+
+std::map<std::uint8_t, Pose> load_goals(
+  const std::filesystem::path & file, const RoutePlanner & planner)
+{
+  std::map<std::uint8_t, Pose> goals;
+  if (!std::filesystem::exists(file)) {return goals;}
+  const auto catalog = YAML::LoadFile(file.string());
+  if (!catalog.IsMap()) {throw std::runtime_error("expected a goal map in " + file.string());}
+  for (const auto & entry : catalog) {
+    const auto id = entry.first.as<int>();
+    const auto & data = entry.second;
+    const auto floor = data["floor"].as<std::string>();
+    const auto height = planner.floor_height(floor);
+    if (!height) {
+      throw std::runtime_error(
+              "unknown floor " + floor + " for goal " + std::to_string(id));
+    }
+    const Pose pose{{data["x"].as<double>(), data["y"].as<double>()},
+      *height, data["yaw"].as<double>()};
+    if (id < 0 || id > std::numeric_limits<std::uint8_t>::max() ||
+      !std::isfinite(pose.xy.x) || !std::isfinite(pose.xy.y) || !std::isfinite(pose.yaw) ||
+      !goals.emplace(static_cast<std::uint8_t>(id), pose).second)
+    {
+      throw std::runtime_error("invalid or duplicate goal " + std::to_string(id));
+    }
+  }
+  return goals;
+}
 
 std::optional<Pose> read_pose(const PoseStamped & message, double z_offset)
 {
@@ -73,6 +108,7 @@ public:
       ament_index_cpp::get_package_share_directory("schedule_scheduler") + "/map");
     const auto pose_topic = declare_parameter<std::string>("pose_topic", "/localization/pose");
     const auto goal_topic = declare_parameter<std::string>("goal_topic", "/goal_pose");
+    const auto goal_id_topic = declare_parameter<std::string>("goal_id_topic", "/schedule/goal_id");
     base_frame_ = declare_parameter<std::string>("base_frame", "base_link");
     const double radius = declare_parameter("robot_radius", std::hypot(0.45, 0.25));
     pose_z_offset_ = declare_parameter("pose_z_offset", 0.49);
@@ -93,6 +129,7 @@ public:
     }
     planner_ = std::make_unique<RoutePlanner>(directory, radius, floor_z_tolerance,
       stair_lateral_tolerance, stair_z_tolerance);
+    goals_ = load_goals(std::filesystem::path(directory) / "goals.yaml", *planner_);
 
     const auto retained = rclcpp::QoS(1).reliable().transient_local();
     plan_pub_ = create_publisher<RoutePlan>("/schedule/plan", retained);
@@ -101,8 +138,11 @@ public:
       [this](const PoseStamped & pose) {on_pose(pose);});
     goal_sub_ = create_subscription<PoseStamped>(goal_topic, rclcpp::QoS(10),
       [this](const PoseStamped & goal) {on_goal(goal);});
+    goal_id_sub_ = create_subscription<GoalId>(goal_id_topic, rclcpp::QoS(10),
+      [this](const GoalId & goal) {on_goal_id(goal.data);});
     RCLCPP_INFO(get_logger(), "Loaded %s in %s; planning radius %.2f m, %s ground z offset %.2f m",
       directory.c_str(), planner_->frame().c_str(), radius, base_frame_.c_str(), pose_z_offset_);
+    RCLCPP_INFO(get_logger(), "Loaded %zu preset goals on %s", goals_.size(), goal_id_topic.c_str());
   }
 
 private:
@@ -146,22 +186,37 @@ private:
 
   void on_goal(const PoseStamped & message)
   {
-    plan_id_ = std::to_string(get_clock()->now().nanoseconds()) + "-" + std::to_string(++sequence_);
-    segments_.clear();
-    goal_.reset();
-    waiting_for_pose_ = false;
     if (message.header.frame_id != planner_->frame()) {
-      publish(RoutePlan::FAILED, "goal frame must be " + planner_->frame());
+      accept_goal(std::nullopt, "goal frame must be " + planner_->frame());
       return;
     }
-    goal_ = read_pose(message, 0.0);
+    accept_goal(read_pose(message, 0.0), "goal must have finite XYZ and a valid orientation");
+  }
+
+  void on_goal_id(std::uint8_t id)
+  {
+    const auto goal = goals_.find(id);
+    if (goal == goals_.end()) {
+      const auto detail = "unknown goal ID " + std::to_string(id);
+      RCLCPP_WARN(get_logger(), "%s", detail.c_str());
+      accept_goal(std::nullopt, detail);
+      return;
+    }
+    accept_goal(goal->second);
+  }
+
+  void accept_goal(std::optional<Pose> goal, const std::string & error = {})
+  {
+    plan_id_ = std::to_string(get_clock()->now().nanoseconds()) + "-" + std::to_string(++sequence_);
+    segments_.clear();
+    goal_ = goal;
+    waiting_for_pose_ = false;
     if (!goal_) {
-      publish(RoutePlan::FAILED, "goal must have finite XYZ and a valid orientation");
+      publish(RoutePlan::FAILED, error);
     } else if (!fresh_pose()) {
       waiting_for_pose_ = true;
       publish(RoutePlan::WAITING_FOR_POSE, "waiting for a fresh localization pose");
     } else {
-      waiting_for_pose_ = false;
       compute_plan();
     }
   }
@@ -208,6 +263,7 @@ private:
   }
 
   std::unique_ptr<RoutePlanner> planner_;
+  std::map<std::uint8_t, Pose> goals_;
   tf2_ros::Buffer tf_buffer_;
   tf2_ros::TransformListener tf_listener_;
   std::optional<Pose> pose_, goal_;
@@ -221,6 +277,7 @@ private:
   uint8_t state_{RoutePlan::WAITING_FOR_POSE};
   std::vector<Segment> segments_;
   rclcpp::Subscription<PoseStamped>::SharedPtr pose_sub_, goal_sub_;
+  rclcpp::Subscription<GoalId>::SharedPtr goal_id_sub_;
   rclcpp::Publisher<RoutePlan>::SharedPtr plan_pub_;
   rclcpp::Publisher<Path>::SharedPtr path_pub_;
 };

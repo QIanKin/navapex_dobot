@@ -33,12 +33,13 @@ The optimizer weights, solver settings, seed piece spacing, and collision sampli
 
 Build FAST-LIO, the scheduler and the ROS planner adapter using the [hardware test guide](HARDWARE_TEST_GUIDE.md). The planner uses the velocity fields added to FAST-LIO odometry.
 
-Publish a goal in the `map` frame. Set `z` to the floor height in `planning/schedule/map/stairs.yaml`, since the scheduler uses it to select the destination floor. For example, the second floor is at 3.31 m:
+Publish a preset ID to navigate to a point listed in `planning/schedule/map/goals.yaml`. The scheduler looks up the position, floor height and final yaw.
 
 ```bash
-ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
-  "{header: {frame_id: map}, pose: {position: {x: 10.0, y: 4.0, z: 3.31}, orientation: {w: 1.0}}}"
+ros2 topic pub --once /schedule/goal_id std_msgs/msg/UInt8 '{data: 10}'
 ```
+
+For custom goals, publish a `geometry_msgs/msg/PoseStamped` on `/goal_pose` using the `map` frame and the destination floor height.
 
 The scheduler transforms the timestamped FAST-LIO `body` pose to `base_link` through TF before floor selection. The local planner transforms each route segment from `map` to the costmap frame `local_terrain`, then plans with the `base_link` pose and keeps the segment's XY path and final yaw. It transforms the `/Odometry` twist from `body` to the `base_link` origin and uses the pose TF at the same odometry timestamp. FAST-LIO publishes the filter's linear velocity rotated into `body` and the scan-end gyroscope measurement with the estimated bias removed.
 

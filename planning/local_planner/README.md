@@ -70,4 +70,4 @@ cmake --build /tmp/rover-x1-control-build -j2
 /tmp/rover-x1-control-build/rover_keyboard_test
 ```
 
-The program runs on the backpack and connects to the robot body at `192.168.5.2:50051` by default. `W` and `S` send forward and reverse commands at 0.2 m/s. `A` and `D` rotate at 0.2 rad/s. Each 10 ms cycle without a new key sends zero. `Space`, `Q`, or `Ctrl+C` stops the test, sends a final zero command, and invokes the existing `stop_navigation()` wrapper. It reports measured send-cycle intervals so the actual gRPC timing can be observed on the robot.
+The program runs on the backpack and connects to the robot body at `192.168.5.2:50051` by default. `W` and `S` command forward and reverse motion at 0.5 m/s. `A` and `D` command rotation at 0.5 rad/s. The last command expires to zero after 150 ms without a key event. `Space` sends zero immediately. `Q` or `Ctrl+C` sends a final zero command and invokes the existing `stop_navigation()` wrapper. A separate gRPC client polls the robot-reported body velocity and the terminal displays it beside the requested command and measured send-cycle timing.

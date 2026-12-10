@@ -11,11 +11,11 @@ namespace navapex::local_planner::traj_opt
 struct OptimizerParams
 {
     int solver_mem_size = 16;
-    int solver_max_iterations = 160;
+    int solver_max_iterations = 120;
     int solver_past = 3;
     int solver_max_linesearch = 40;
-    double solver_g_epsilon = 1e-5;
-    double solver_delta = 1e-3;
+    double solver_g_epsilon = 1e-4;
+    double solver_delta = 1e-6;
     double solver_min_step = 1e-32;
     double solver_max_step = 1e20;
     double solver_f_dec_coeff = 1e-4;

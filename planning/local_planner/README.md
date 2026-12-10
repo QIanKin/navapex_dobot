@@ -6,7 +6,7 @@ This library accepts a plain 2D occupancy grid, start and goal states, and an op
 
 ## Map input
 
-Build `esdf::OccupancyGrid2D` from `/perception/local_costmap`. Copy the occupancy grid frame and timestamp, resolution, width, height, origin pose, and data. The current perception output uses `local_terrain`, a 0.05 m resolution, identity grid rotation, and row-major `data[y * width + x]`. Interpret `0` as free, `100` as occupied, and `-1` as unknown. Unknown cells are obstacles by default.
+Build `esdf::OccupancyGrid2D` from `/perception/local_costmap`. Copy the occupancy grid frame and timestamp, resolution, width, height, origin pose, and data. The current perception output uses `local_terrain`, a 0.05 m resolution, identity grid rotation, and row-major `data[y * width + x]`. Interpret `0` as free, `100` as occupied, and `-1` as unknown. The shipped `ddr.json` treats unknown cells as free in the local planner. Set `esdf.unknown_is_occupied` to `true` to block them.
 
 The raw `GridMap` elevation layers and the derived `OccupancyGrid` are different inputs. This planner builds its ESDF from the derived 2D occupancy grid because that message already applies the elevation obstacle threshold, neighborhood edge checks, and gap filling configured by the perception package.
 

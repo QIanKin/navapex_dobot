@@ -158,7 +158,6 @@ struct SolveContext
     double final_cost = 0.0;
     Eigen::Vector2d endpoint_error = Eigen::Vector2d::Zero();
     int iterations = 0;
-    bool invalid_evaluation = false;
     std::string failure_message;
 
     int pointVariableCount() const { return 2 * (pieces - 1); }
@@ -171,7 +170,10 @@ bool decodeVariables(SolveContext &context, const Eigen::VectorXd &variables,
                      Eigen::Matrix2Xd &inner_points, Eigen::VectorXd &durations)
 {
     if (variables.size() != context.variableCount() || !variables.allFinite())
+    {
+        context.failure_message = "MINCO decision vector has an invalid size or non-finite values";
         return false;
+    }
 
     inner_points.resize(2, context.pieces - 1);
     int offset = 0;
@@ -188,27 +190,31 @@ bool decodeVariables(SolveContext &context, const Eigen::VectorXd &variables,
     durations.resize(context.pieces);
     for (int piece = 0; piece < context.pieces; ++piece)
     {
-        durations[piece] = realTime(variables[context.timeVariableIndex() + piece]);
-        if (!std::isfinite(durations[piece]) || durations[piece] < context.params.min_piece_duration)
+        durations[piece] = context.params.min_piece_duration +
+            realTime(variables[context.timeVariableIndex() + piece]);
+        if (!std::isfinite(durations[piece]))
+        {
+            context.failure_message = "MINCO piece duration became non-finite";
             return false;
+        }
     }
     context.minco.generate(inner_points, durations);
-    return context.minco.get_b().allFinite();
+    if (!context.minco.get_b().allFinite())
+    {
+        context.failure_message = "MINCO polynomial coefficients became non-finite";
+        return false;
+    }
+    return true;
 }
 
 bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &variables,
               Eigen::Ref<Eigen::VectorXd> gradient)
 {
-    context.invalid_evaluation = false;
     context.failure_message.clear();
     Eigen::Matrix2Xd inner_points;
     Eigen::VectorXd durations;
     if (!decodeVariables(context, variables, inner_points, durations))
-    {
-        context.invalid_evaluation = true;
-        context.failure_message = "Could not decode finite MINCO variables";
         return false;
-    }
 
     Eigen::VectorXd time_gradient = Eigen::VectorXd::Zero(context.pieces);
     Eigen::Matrix2Xd point_gradient = Eigen::Matrix2Xd::Zero(2, context.pieces - 1);
@@ -412,7 +418,7 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
                 context.params.integration_intervals +
             step.position_gradient.dot((start_flow + 4.0 * quarter_flow + middle_flow) / 12.0) /
                 context.params.integration_intervals +
-            step.duration * explicit_time_derivative;
+            explicit_time_derivative;
     }
 
     context.minco.getGrad2TP(time_gradient, point_gradient, head_gradient, tail_gradient);
@@ -437,7 +443,6 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
     context.final_cost = cost;
     if (!std::isfinite(cost) || !gradient.allFinite())
     {
-        context.invalid_evaluation = true;
         context.failure_message = "Cost or gradient became non-finite";
         return false;
     }
@@ -473,6 +478,15 @@ bool acceptedSolverCode(int code)
            code == planner_lbfgs::LBFGSERR_MAXIMUMITERATION;
 }
 
+bool recoverableLineSearchExit(int code)
+{
+    // L-BFGS restores the last accepted variables when its line search fails.
+    return code == planner_lbfgs::LBFGSERR_MAXIMUMLINESEARCH ||
+           code == planner_lbfgs::LBFGSERR_MINIMUMSTEP ||
+           code == planner_lbfgs::LBFGSERR_ROUNDING_ERROR ||
+           code == planner_lbfgs::LBFGSERR_WIDTHTOOSMALL;
+}
+
 struct PreparedSeed
 {
     std::vector<Eigen::Vector2d> points;
@@ -497,11 +511,8 @@ PreparedSeed prepareSeed(const OptimizerInput &input,
             (point - input.goal.pose.position).norm() > 1e-4)
         {
             seed.points.push_back(point);
-            if (seed.has_yaws)
-            {
-                const double yaw = input.seed_yaws[i];
-                seed.yaws.push_back(unwrap(yaw, seed.yaws.back()));
-            }
+            seed.yaws.push_back(seed.has_yaws ? unwrap(input.seed_yaws[i], seed.yaws.back()) :
+                                               seed.yaws.back());
         }
     }
     if ((input.goal.pose.position - seed.points.back()).norm() > 1e-4)
@@ -519,7 +530,7 @@ PreparedSeed prepareSeed(const OptimizerInput &input,
         static_cast<int>(std::ceil(cumulative.back() / params.seed_piece_length)) : 0;
     const int desired_pieces = std::max(path_pieces, distance_pieces);
     pieces = std::clamp(desired_pieces, params.min_pieces, params.max_pieces);
-    if (pieces != desired_pieces)
+    if (pieces != path_pieces)
     {
         PreparedSeed resampled;
         resampled.has_yaws = seed.has_yaws;
@@ -527,7 +538,15 @@ PreparedSeed prepareSeed(const OptimizerInput &input,
         resampled.yaws.reserve(static_cast<std::size_t>(pieces) + 1);
         for (int i = 0; i <= pieces; ++i)
         {
-            const double distance = cumulative.back() * i / pieces;
+            const double fraction_along_path = static_cast<double>(i) / pieces;
+            if (cumulative.back() == 0.0)
+            {
+                resampled.points.push_back(seed.points.front());
+                resampled.yaws.push_back(input.start.pose.yaw + fraction_along_path *
+                    (unwrap(input.goal.pose.yaw, input.start.pose.yaw) - input.start.pose.yaw));
+                continue;
+            }
+            const double distance = cumulative.back() * fraction_along_path;
             auto upper = std::upper_bound(cumulative.begin(), cumulative.end(), distance);
             if (upper == cumulative.begin())
             {
@@ -602,18 +621,17 @@ Eigen::VectorXd initialVariables(SolveContext &context, const OptimizerInput &in
     }
     variables[context.tailVariableIndex()] = cumulative.back();
 
-    double previous_yaw = yaws.front();
     const auto &limits = context.robot.limits();
     const double preferred_speed = std::max(0.15, 0.7 * limits.max_linear_velocity);
     for (int piece = 0; piece < pieces; ++piece)
     {
         const double distance = (path[piece + 1] - path[piece]).norm();
-        const double yaw_change = std::abs(yaws[piece + 1] - previous_yaw);
-        const double duration = std::max({context.params.min_piece_duration,
-                                           distance / preferred_speed,
-                                           yaw_change / limits.max_angular_velocity});
-        variables[context.timeVariableIndex() + piece] = virtualTime(duration);
-        previous_yaw = yaws[piece + 1];
+        const double yaw_change = std::abs(yaws[piece + 1] - yaws[piece]);
+        const double duration = std::max(distance / preferred_speed,
+                                         yaw_change / limits.max_angular_velocity);
+        const double minimum = context.params.min_piece_duration;
+        variables[context.timeVariableIndex() + piece] =
+            virtualTime(std::max(0.5 * minimum, duration - minimum));
     }
     return variables;
 }
@@ -707,7 +725,7 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
     Eigen::VectorXd variables = initialVariables(context, input);
     context.endpoint_penalty = params_.endpoint_penalty_initial;
     double last_endpoint_error = std::numeric_limits<double>::infinity();
-    int solver_code = planner_lbfgs::LBFGSERR_UNKNOWNERROR;
+    bool solver_failed = false;
 
     for (int retry = 0; retry <= params_.max_retries; ++retry)
     {
@@ -736,11 +754,12 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             const int code = planner_lbfgs::lbfgs_optimize(
                 variables.size(), variables.data(), &context.final_cost,
                 costCallback, nullptr, progressCallback, &context, &solver);
-            solver_code = code;
-            if (!acceptedSolverCode(code))
+            solver_failed = !acceptedSolverCode(code);
+            if (solver_failed && !recoverableLineSearchExit(code))
             {
-                context.failure_message = "L-BFGS line search or convergence failed with code " +
-                    std::to_string(code);
+                if (context.failure_message.empty())
+                    context.failure_message = "L-BFGS " + std::to_string(code) + ": " +
+                        planner_lbfgs::lbfgs_strerror(code);
                 break;
             }
 
@@ -750,10 +769,6 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             last_endpoint_error = context.endpoint_error.norm();
             if (last_endpoint_error <= params_.endpoint_tolerance)
             {
-                Eigen::Matrix2Xd optimized_points;
-                Eigen::VectorXd optimized_durations;
-                if (!decodeVariables(context, variables, optimized_points, optimized_durations))
-                    break;
                 const auto sigma = context.minco.getTraj();
                 double checked_endpoint_error = 0.0;
                 const Validation validation = validateTrajectory(sigma, input, params_, robot_,
@@ -782,6 +797,7 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             context.endpoint_multiplier += context.endpoint_penalty * context.endpoint_error;
             context.endpoint_penalty = std::min(context.endpoint_penalty * params_.endpoint_penalty_growth,
                                                 params_.endpoint_penalty_max);
+            context.failure_message = "Integrated endpoint exceeds the requested tolerance";
         }
     }
 
@@ -793,7 +809,7 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
         result.status = OptimizationStatus::Collision;
     else if (context.failure_message.find("exceeds a differential-drive") != std::string::npos)
         result.status = OptimizationStatus::DynamicInfeasible;
-    else if (solver_code != planner_lbfgs::LBFGS_CONVERGENCE && !acceptedSolverCode(solver_code))
+    else if (solver_failed || !context.failure_message.empty())
         result.status = OptimizationStatus::SolverFailure;
     result.message = context.failure_message.empty() ? "Optimizer did not meet endpoint tolerance" :
         context.failure_message;

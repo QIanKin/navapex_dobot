@@ -33,6 +33,9 @@ struct PlanManagerParams
     double rotate_threshold = 1.05;
     double start_yaw_tolerance = 0.35;
     double control_period = 0.1;
+    double tracking_distance = 0.25;
+    double tracking_position_gain = 1.5;
+    double tracking_lateral_gain = 2.0;
     double max_rotation_velocity = 1.0;
     double max_rotation_acceleration = 1.5;
     double heading_gain = 0.8;
@@ -114,6 +117,9 @@ private:
                                            const traj_opt::Pose2D &aim,
                                            bool touches_goal,
                                            Seed seed);
+    void trackTrajectory(const traj_opt::OptimizerResult &plan, const traj_opt::Pose2D &pose,
+                         bool touches_goal, PlanManagerResult &result) const;
+    bool commandIsClear(const traj_opt::Pose2D &pose, double speed, double yaw_rate) const;
     static double wrapAngle(double angle);
     static double unwrapAngle(double angle, double reference);
 

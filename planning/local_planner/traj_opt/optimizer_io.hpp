@@ -90,6 +90,7 @@ struct OptimizerResult
     double final_cost = 0.0;
     double endpoint_error = 0.0;
     int solver_iterations = 0;
+    double validated_duration = 0.0;
 
     bool success() const noexcept { return status == OptimizationStatus::Success; }
 };

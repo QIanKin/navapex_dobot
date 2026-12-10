@@ -11,6 +11,9 @@
   },
   "control": {
     "period": 0.1,
+    "tracking_distance": 0.25,
+    "tracking_position_gain": 1.5,
+    "tracking_lateral_gain": 2.0,
     "max_rotation_velocity": 1.0,
     "max_rotation_acceleration": 1.5,
     "heading_gain": 0.8,

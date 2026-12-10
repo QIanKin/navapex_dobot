@@ -36,6 +36,8 @@ int main()
                 result.linear_velocity == 0.0 && result.angular_velocity == 0.0;
         if (result.status != PlanStatus::Tracking || result.trajectory.empty())
             return false;
+        if (result.linear_velocity > 0.50)
+            return false;
         const auto endpoint = result.trajectory.sample(result.trajectory.duration());
         if ((endpoint.pose.position - result.lookahead.position).norm() > 0.03)
             return false;
@@ -73,6 +75,29 @@ int main()
     const auto result = optimizer.optimize(input);
     std::cout << "Resampled seed without yaw " << result.message << '\n';
     passed &= result.success();
+
+    input.seed_durations = {1.0, 1.0};
+    passed &= optimizer.optimize(input).status == planner::traj_opt::OptimizationStatus::InvalidInput;
+    input.seed_durations = {1.0, 1.0, 1.0};
+    passed &= optimizer.optimize(input).success();
+
+    // Isolate the final safety check by disabling the obstacle penalty for this test.
+    auto validation_params = optimizer.params();
+    validation_params.weight_obstacle = 0.0;
+    validation_params.weight_obstacle_soft = 0.0;
+    planner::traj_opt::OptimizerInterface validation_optimizer(
+        validation_params, planner::robot_model::RectangleModel{});
+    for (int y = 0; y < grid.height; ++y)
+        grid.data[y * grid.width + 62] = 100;
+    input.esdf = std::make_shared<planner::esdf::EsdfMap2D>(grid, validation_params.esdf);
+    input.touches_goal = false;
+    const auto intermediate = validation_optimizer.optimize(input);
+    std::cout << "Obstacle beyond intermediate validation horizon " << intermediate.message << '\n';
+    passed &= intermediate.success();
+    input.touches_goal = true;
+    const auto terminal = validation_optimizer.optimize(input);
+    std::cout << "Obstacle at final goal " << terminal.message << '\n';
+    passed &= terminal.status == planner::traj_opt::OptimizationStatus::Collision;
 
     for (int y = 0; y < grid.height; ++y)
         for (int x = 0; x < grid.width; ++x)

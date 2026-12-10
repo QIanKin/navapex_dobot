@@ -664,7 +664,7 @@ Validation validateTrajectory(const poly_traj::Trajectory<2> &sigma,
                               const OptimizerInput &input,
                               const OptimizerParams &params,
                               const robot_model::RectangleModel &robot,
-                              double &endpoint_error, std::string &failure)
+                              double &endpoint_error, double &check_duration, std::string &failure)
 {
     const auto &limits = robot.limits();
     const auto durations = sigma.getDurations();
@@ -674,7 +674,7 @@ Validation validateTrajectory(const poly_traj::Trajectory<2> &sigma,
         failure = "Trajectory duration is not finite and positive";
         return Validation::NumericalFailure;
     }
-    double check_duration = total_duration;
+    check_duration = total_duration;
     if (!input.touches_goal)
     {
         const int samples = sigma.getPieceNum() * params.integration_intervals;
@@ -868,8 +868,10 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             {
                 const auto sigma = context.minco.getTraj();
                 double checked_endpoint_error = result.endpoint_error;
+                double validated_duration = 0.0;
                 const Validation validation = validateTrajectory(sigma, input, params_, robot_,
                                                                  checked_endpoint_error,
+                                                                 validated_duration,
                                                                  context.failure_message);
                 result.endpoint_error = checked_endpoint_error;
                 if (validation == Validation::Valid &&
@@ -881,6 +883,7 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
                                                       params_.trajectory_integration_step);
                     result.final_cost = context.final_cost;
                     result.solver_iterations = context.iterations;
+                    result.validated_duration = validated_duration;
                     return result;
                 }
                 if (validation == Validation::Collision)

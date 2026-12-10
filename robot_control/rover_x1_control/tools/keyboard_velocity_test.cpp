@@ -25,7 +25,7 @@ constexpr auto kCommandPeriod = std::chrono::milliseconds(10);
 constexpr auto kInputTimeout = std::chrono::milliseconds(150);
 constexpr auto kStatePollPeriod = std::chrono::milliseconds(100);
 constexpr auto kDisplayPeriod = std::chrono::milliseconds(500);
-constexpr float kCommandDurationSeconds = 0.1f;
+constexpr float kCommandDurationSeconds = 1f;
 constexpr float kLinearSpeed = 0.5f;
 constexpr float kAngularSpeed = 0.5f;
 

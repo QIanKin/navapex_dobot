@@ -47,6 +47,6 @@
   },
   "esdf": {
     "occupied_threshold": 50,
-    "unknown_is_occupied": true
+    "unknown_is_occupied": false
   }
 }

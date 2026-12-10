@@ -28,6 +28,9 @@ def generate_launch_description():
     pose_topic = LaunchConfiguration("pose_topic")
     goal_topic = LaunchConfiguration("goal_topic")
     map_file_path = LaunchConfiguration("map_file_path")
+    pose_z_offset = LaunchConfiguration("pose_z_offset")
+    obstacle_height = LaunchConfiguration("obstacle_height")
+    trajectory_visualization_period = LaunchConfiguration("trajectory_visualization_period")
 
     localization_launch = PathJoinSubstitution([
         FindPackageShare("fast_lio2_bridge"),
@@ -45,6 +48,9 @@ def generate_launch_description():
         DeclareLaunchArgument("start_lidar", default_value="true"),
         DeclareLaunchArgument("pose_topic", default_value="/localization/pose"),
         DeclareLaunchArgument("goal_topic", default_value="/goal_pose"),
+        DeclareLaunchArgument("pose_z_offset", default_value="0.49"),
+        DeclareLaunchArgument("obstacle_height", default_value="0.20"),
+        DeclareLaunchArgument("trajectory_visualization_period", default_value="0.1"),
         DeclareLaunchArgument(
             "map_file_path",
             default_value=os.environ.get("NAVAPEX_MAP_PCD", default_map_file()),
@@ -68,6 +74,7 @@ def generate_launch_description():
                 "odom_frame": "odom",
                 "robot_frame": "base_link",
                 "gravity_frame": "map",
+                "obstacle_height": ParameterValue(obstacle_height, value_type=float),
             }.items(),
         ),
         Node(
@@ -80,7 +87,7 @@ def generate_launch_description():
                 "pose_topic": pose_topic,
                 "goal_topic": goal_topic,
                 "base_frame": "base_link",
-                "pose_z_offset": ParameterValue("0.49", value_type=float),
+                "pose_z_offset": ParameterValue(pose_z_offset, value_type=float),
             }],
         ),
         Node(
@@ -99,6 +106,8 @@ def generate_launch_description():
                 "planner_period": ParameterValue("0.1", value_type=float),
                 "command_period": ParameterValue("0.01", value_type=float),
                 "state_poll_period": ParameterValue("0.01", value_type=float),
+                "trajectory_visualization_period": ParameterValue(
+                    trajectory_visualization_period, value_type=float),
             }],
         ),
     ])

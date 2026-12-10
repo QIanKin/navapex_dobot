@@ -1,5 +1,7 @@
 # ROS-free local planner core
 
+Rover X1 背包上的依赖安装、局部规划编译、键盘速度测试、全栈启动、10 号目标和 rosbag 录制步骤见 [真机测试指南](HARDWARE_TEST_GUIDE.md)。
+
 This library accepts a plain 2D occupancy grid, start and goal states, and an optional seed path. It returns a time-parameterized differential-drive trajectory. The library has no ROS dependency.
 
 ## Map input

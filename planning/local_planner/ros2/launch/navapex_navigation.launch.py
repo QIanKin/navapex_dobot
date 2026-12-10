@@ -104,7 +104,7 @@ def generate_launch_description():
                 "command_topic": LaunchConfiguration("command_topic"),
                 "odometry_topic": LaunchConfiguration("odometry_topic"),
                 "base_frame": "base_link",
-                "planner_period": ParameterValue("0.1", value_type=float),
+                "planner_period": 0.1,
                 "trajectory_visualization_period": ParameterValue(
                     trajectory_visualization_period, value_type=float),
             }],

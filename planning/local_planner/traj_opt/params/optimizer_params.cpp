@@ -61,6 +61,8 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
         params.min_pieces = v.value("min_pieces", params.min_pieces);
         params.max_pieces = v.value("max_pieces", params.max_pieces);
         params.integration_intervals = v.value("integration_intervals", params.integration_intervals);
+        params.dynamic_penalty_smoothing = v.value(
+            "dynamic_penalty_smoothing", params.dynamic_penalty_smoothing);
         params.max_alm_iterations = v.value("max_alm_iterations", params.max_alm_iterations);
         params.max_retries = v.value("max_retries", params.max_retries);
         params.min_piece_duration = v.value("min_piece_duration", params.min_piece_duration);
@@ -88,7 +90,7 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
         params.weight_angular_velocity, params.weight_angular_acceleration,
         params.weight_centripetal_acceleration, params.collision_clearance,
         params.collision_soft_clearance, params.collision_soft_scale,
-        params.penalty_smoothing};
+        params.penalty_smoothing, params.dynamic_penalty_smoothing};
     for (double value : nonnegative)
         if (!std::isfinite(value) || value < 0.0)
             throw std::invalid_argument("Optimizer weights and clearances must be finite and nonnegative");

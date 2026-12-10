@@ -34,6 +34,7 @@
     "min_pieces": 2,
     "max_pieces": 12,
     "integration_intervals": 12,
+    "dynamic_penalty_smoothing": 0.002,
     "max_alm_iterations": 5,
     "max_retries": 2,
     "min_piece_duration": 0.08,
@@ -41,7 +42,7 @@
     "collision_sample_step": 0.025,
     "trajectory_integration_step": 0.01,
     "endpoint_tolerance": 0.03,
-    "endpoint_penalty_initial": 100.0,
+    "endpoint_penalty_initial": 10000.0,
     "endpoint_penalty_growth": 10.0,
     "endpoint_penalty_max": 100000000.0
   },

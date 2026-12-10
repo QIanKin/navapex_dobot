@@ -29,3 +29,12 @@ target_link_libraries(navapex_local_planner_core
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(navapex_local_planner_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(ddr_optimizer_test test/ddr_optimizer_test.cpp)
+        target_link_libraries(ddr_optimizer_test PRIVATE NavapexLocalPlanner::Core)
+        add_test(NAME ddr_optimizer_test COMMAND ddr_optimizer_test)
+    endif()
+endif()

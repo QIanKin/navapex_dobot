@@ -140,13 +140,18 @@ struct SolveContext
     SolveContext(const OptimizerInput &optimizer_input,
                  const OptimizerParams &optimizer_params,
                  const robot_model::RectangleModel &robot_model)
-        : input(optimizer_input), params(optimizer_params), robot(robot_model)
+        : input(optimizer_input), params(optimizer_params), robot(robot_model),
+          collision_clearance(std::clamp(
+              robot.clearanceSmooth(input.start.pose.position, input.start.pose.yaw,
+                                    *input.esdf).distance,
+              0.0, params.collision_clearance))
     {
     }
 
     const OptimizerInput &input;
     const OptimizerParams &params;
     const robot_model::RectangleModel &robot;
+    double collision_clearance;
     int pieces = 0;
     Minco minco;
     MincoState start_boundary = MincoState::Zero();
@@ -235,6 +240,7 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
     const auto &limits = context.robot.limits();
     const double obstacle_weight = context.params.weight_obstacle * context.obstacle_weight_scale;
     const double feasibility_weight_scale = context.feasibility_weight_scale;
+    const double dynamic_smoothing = context.params.dynamic_penalty_smoothing;
 
     for (int piece = 0; piece < context.pieces; ++piece)
     {
@@ -271,7 +277,7 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
 
             const auto clearance = context.robot.clearanceSmooth(sample_position, yaw,
                                                                   *context.input.esdf);
-            const double hard_violation = context.params.collision_clearance - clearance.distance;
+            const double hard_violation = context.collision_clearance - clearance.distance;
             const Penalty hard = positiveSmooth(hard_violation, context.params.penalty_smoothing);
             integrand += obstacle_weight * hard.value;
             const double hard_clearance_gradient = -obstacle_weight * hard.derivative;
@@ -305,47 +311,47 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
 
             addUpperBound(linear_velocity, limits.max_linear_velocity,
                           context.params.weight_velocity * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             addLowerBound(linear_velocity, limits.min_linear_velocity,
                           context.params.weight_velocity * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             speed_gradient += derivative;
 
             derivative = 0.0;
             addUpperBound(linear_acceleration, limits.max_linear_acceleration,
                           context.params.weight_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             addLowerBound(linear_acceleration, -limits.max_linear_acceleration,
                           context.params.weight_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             linear_acceleration_gradient += derivative;
 
             derivative = 0.0;
             addUpperBound(angular_velocity, limits.max_angular_velocity,
                           context.params.weight_angular_velocity * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             addLowerBound(angular_velocity, -limits.max_angular_velocity,
                           context.params.weight_angular_velocity * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             yaw_rate_gradient += derivative;
 
             derivative = 0.0;
             addUpperBound(angular_acceleration, limits.max_angular_acceleration,
                           context.params.weight_angular_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             addLowerBound(angular_acceleration, -limits.max_angular_acceleration,
                           context.params.weight_angular_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             angular_acceleration_gradient += derivative;
 
             const double lateral_acceleration = linear_velocity * angular_velocity;
             derivative = 0.0;
             addUpperBound(lateral_acceleration, limits.max_centripetal_acceleration,
                           context.params.weight_centripetal_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             addLowerBound(lateral_acceleration, -limits.max_centripetal_acceleration,
                           context.params.weight_centripetal_acceleration * feasibility_weight_scale,
-                          context.params.penalty_smoothing, penalty_cost, derivative);
+                          dynamic_smoothing, penalty_cost, derivative);
             speed_gradient += derivative * angular_velocity;
             yaw_rate_gradient += derivative * linear_velocity;
             integrand += penalty_cost;

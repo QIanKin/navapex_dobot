@@ -37,6 +37,7 @@ struct OptimizerParams
     double collision_soft_clearance = 0.20;
     double collision_soft_scale = 0.05;
     double penalty_smoothing = 0.02;
+    double dynamic_penalty_smoothing = 0.002;
 
     int min_pieces = 2;
     int max_pieces = 12;
@@ -48,7 +49,7 @@ struct OptimizerParams
     double collision_sample_step = 0.025;
     double trajectory_integration_step = 0.01;
     double endpoint_tolerance = 0.03;
-    double endpoint_penalty_initial = 100.0;
+    double endpoint_penalty_initial = 10000.0;
     double endpoint_penalty_growth = 10.0;
     double endpoint_penalty_max = 1e8;
 

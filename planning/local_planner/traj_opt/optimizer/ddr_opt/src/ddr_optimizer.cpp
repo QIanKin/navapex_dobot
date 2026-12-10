@@ -409,6 +409,7 @@ bool evaluate(SolveContext &context, const Eigen::Ref<const Eigen::VectorXd> &va
                 curve.position_basis * curve.state_gradient.transpose() +
                 curve.velocity_basis * curve.velocity_gradient.transpose() +
                 curve.acceleration_basis * curve.acceleration_gradient.transpose();
+            // The sample gradients already include their quadrature weights.
             explicit_time_derivative += curve.alpha *
                 (curve.state_gradient.dot(curve.velocity) +
                  curve.velocity_gradient.dot(curve.acceleration) +
@@ -729,9 +730,6 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
 
     SolveContext context{input, params_, robot_};
     Eigen::VectorXd variables = initialVariables(context, input);
-    context.endpoint_penalty = params_.endpoint_penalty_initial;
-    double last_endpoint_error = std::numeric_limits<double>::infinity();
-    bool solver_failed = false;
 
     for (int retry = 0; retry <= params_.max_retries; ++retry)
     {
@@ -760,8 +758,8 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             const int code = planner_lbfgs::lbfgs_optimize(
                 variables.size(), variables.data(), &context.final_cost,
                 costCallback, nullptr, progressCallback, &context, &solver);
-            solver_failed = !acceptedSolverCode(code);
-            if (solver_failed && !recoverableLineSearchExit(code))
+            result.status = OptimizationStatus::SolverFailure;
+            if (!acceptedSolverCode(code) && !recoverableLineSearchExit(code))
             {
                 if (context.failure_message.empty())
                     context.failure_message = "L-BFGS " + std::to_string(code) + ": " +
@@ -772,11 +770,11 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
             Eigen::VectorXd final_gradient(variables.size());
             if (!evaluate(context, variables, final_gradient))
                 break;
-            last_endpoint_error = context.endpoint_error.norm();
-            if (last_endpoint_error <= params_.endpoint_tolerance)
+            result.endpoint_error = context.endpoint_error.norm();
+            if (result.endpoint_error <= params_.endpoint_tolerance)
             {
                 const auto sigma = context.minco.getTraj();
-                double checked_endpoint_error = 0.0;
+                double checked_endpoint_error = result.endpoint_error;
                 const Validation validation = validateTrajectory(sigma, input, params_, robot_,
                                                                  checked_endpoint_error);
                 result.endpoint_error = checked_endpoint_error;
@@ -792,36 +790,34 @@ OptimizerResult DDROptimizer::optimize(const OptimizerInput &input)
                     return result;
                 }
                 if (validation == Validation::Collision)
+                {
+                    result.status = OptimizationStatus::Collision;
                     context.failure_message = "Validated trajectory intersects the ESDF obstacle field";
+                }
                 else if (validation == Validation::DynamicInfeasible)
+                {
+                    result.status = OptimizationStatus::DynamicInfeasible;
                     context.failure_message = "Validated trajectory exceeds a differential-drive limit";
+                }
                 else
+                {
+                    result.status = OptimizationStatus::EndpointConstraintFailure;
                     context.failure_message = "Integrated endpoint exceeds the requested tolerance";
+                }
                 break;
             }
 
             context.endpoint_multiplier += context.endpoint_penalty * context.endpoint_error;
             context.endpoint_penalty = std::min(context.endpoint_penalty * params_.endpoint_penalty_growth,
                                                 params_.endpoint_penalty_max);
+            result.status = OptimizationStatus::EndpointConstraintFailure;
             context.failure_message = "Integrated endpoint exceeds the requested tolerance";
         }
     }
 
-    result.status = last_endpoint_error > params_.endpoint_tolerance ?
-        OptimizationStatus::EndpointConstraintFailure : OptimizationStatus::SolverFailure;
-    if (context.failure_message.find("endpoint") != std::string::npos)
-        result.status = OptimizationStatus::EndpointConstraintFailure;
-    else if (context.failure_message.find("intersects") != std::string::npos)
-        result.status = OptimizationStatus::Collision;
-    else if (context.failure_message.find("exceeds a differential-drive") != std::string::npos)
-        result.status = OptimizationStatus::DynamicInfeasible;
-    else if (solver_failed || !context.failure_message.empty())
-        result.status = OptimizationStatus::SolverFailure;
     result.message = context.failure_message.empty() ? "Optimizer did not meet endpoint tolerance" :
         context.failure_message;
     result.final_cost = context.final_cost;
-    result.endpoint_error = std::isfinite(last_endpoint_error) ? last_endpoint_error :
-        context.endpoint_error.norm();
     result.solver_iterations = context.iterations;
     return result;
 }

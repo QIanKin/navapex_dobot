@@ -91,3 +91,7 @@ ros2 run rviz2 rviz2 -d '/home/zhanghechao/桌面/Navapex_dobot/localization/FAS
 ```
 
 `/Laser_map` 显示地图，`/cloud_registered` 显示实时点云。查看保存后的清理效果时，打开定位模式，在 RViz 中隐藏 `CloudRegistered`。
+
+## 5. 局部高程图
+
+使用 FAST-LIO 的 `/cloud_registered_body` 构建局部滚动高程图，并通过 `/perception/local_costmap` 发布二维通行代价。机器人部署、RViz 和规划接口见[局部高程图说明](perception/local_elevation_map/README.md)。

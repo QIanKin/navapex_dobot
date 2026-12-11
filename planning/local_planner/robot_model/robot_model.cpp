@@ -146,7 +146,8 @@ RectangleModel RectangleModel::fromJson(const std::string &path)
         config.limits.max_linear_velocity = limits.value(
             "max_linear_velocity", config.limits.max_linear_velocity);
         config.limits.max_linear_acceleration = limits.value(
-            "linear_acceleration", config.limits.max_linear_acceleration);
+            "max_linear_acceleration",
+            limits.value("linear_acceleration", config.limits.max_linear_acceleration));
         config.limits.max_angular_velocity = limits.value(
             "angular_velocity", config.limits.max_angular_velocity);
         config.limits.max_angular_acceleration = limits.value(

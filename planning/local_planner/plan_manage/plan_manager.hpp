@@ -34,10 +34,12 @@ struct PlanManagerParams
     double rotate_threshold = 1.05;
     double start_yaw_tolerance = 0.35;
     double control_period = 0.1;
-    double tracking_distance = 0.25;
-    double tracking_position_gain = 1.5;
-    double tracking_lateral_gain = 2.0;
-    double max_linear_acceleration = 0.4;
+    double tracking_preview_time = 0.10;
+    double tracking_longitudinal_gain = 1.0;
+    double tracking_lateral_gain = 3.0;
+    double tracking_yaw_gain = 1.5;
+    double replan_position_tolerance = 0.15;
+    double replan_yaw_tolerance = 0.35;
     double max_rotation_velocity = 1.0;
     double max_rotation_acceleration = 1.5;
     double heading_gain = 0.8;
@@ -68,6 +70,8 @@ struct PlanManagerResult
     bool segment_complete = false;
     traj_opt::Pose2D lookahead;
     poly_traj::Trajectory<3> trajectory;
+    std::int64_t trajectory_start_nanoseconds = 0;
+    double validated_duration = 0.0;
 };
 
 // ROS-free segment tracker. The caller supplies a path and the latest planar
@@ -85,6 +89,12 @@ public:
     void reset();
 
     PlanManagerResult update(const PlanarRobotState &state);
+    // May run concurrently with update() when the caller supplies a plan and map snapshot.
+    bool trackTrajectory(const PlanManagerResult &plan, const PlanarRobotState &state,
+                         std::int64_t now_nanoseconds, const esdf::EsdfMap2D &map,
+                         double previous_speed, double command_dt,
+                         double &speed, double &yaw_rate) const;
+    std::shared_ptr<const esdf::EsdfMap2D> map() const noexcept { return esdf_; }
     const PlanManagerParams &params() const noexcept { return params_; }
     const std::string &pathFrame() const noexcept { return path_frame_; }
 
@@ -119,9 +129,8 @@ private:
                                            const traj_opt::Pose2D &aim,
                                            bool touches_goal,
                                            Seed seed);
-    void trackTrajectory(const traj_opt::OptimizerResult &plan, const traj_opt::Pose2D &pose,
-                         bool touches_goal, PlanManagerResult &result) const;
-    bool commandIsClear(const traj_opt::Pose2D &pose, double speed, double yaw_rate) const;
+    bool commandIsClear(const traj_opt::Pose2D &pose, double speed, double yaw_rate,
+                        const esdf::EsdfMap2D &map) const;
     static double wrapAngle(double angle);
     static double unwrapAngle(double angle, double reference);
 
@@ -135,6 +144,7 @@ private:
     std::vector<double> path_lengths_;
     poly_traj::Trajectory<3> previous_trajectory_;
     std::int64_t previous_start_nanoseconds_ = 0;
+    double previous_validated_duration_ = 0.0;
     double previous_aim_distance_ = 0.0;
     double alignment_yaw_ = 0.0;
     double goal_yaw_ = 0.0;

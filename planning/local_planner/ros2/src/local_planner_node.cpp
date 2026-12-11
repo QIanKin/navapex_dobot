@@ -108,14 +108,12 @@ public:
             std::chrono::duration<double>(planner_period_));
         planner_timer_ = create_wall_timer(planner_period,
             std::bind(&LocalPlannerNode::planOnce, this), planner_group_);
-        command_watchdog_ = create_wall_timer(planner_period,
-            std::bind(&LocalPlannerNode::expireCommand, this));
         const auto command_repeat_period = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(command_repeat_period_));
         command_repeat_timer_ = create_wall_timer(command_repeat_period,
-            std::bind(&LocalPlannerNode::republishCommand, this));
+            std::bind(&LocalPlannerNode::trackOnce, this));
 
-        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, command repeat %.0f ms, output %s, velocity feedback %s",
+        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, tracking period %.0f ms, output %s, velocity feedback %s",
                     planner_period_ * 1000.0, command_repeat_period_ * 1000.0,
                     command_topic.c_str(), odometry_topic.c_str());
     }
@@ -128,6 +126,16 @@ public:
     }
 
 private:
+    struct ActiveCommand
+    {
+        std::shared_ptr<const plan_manage::PlanManagerResult> plan;
+        std::shared_ptr<const esdf::EsdfMap2D> map;
+        std::uint64_t route_revision = 0;
+        plan_manage::PlanarRobotState state;
+        Clock::time_point state_received;
+        Clock::time_point expires;
+    };
+
     void onPlan(const RoutePlan &message)
     {
         std::lock_guard<std::mutex> lock(input_mutex_);
@@ -225,23 +233,6 @@ private:
         measured_velocity_pub_->publish(measured);
     }
 
-    void expireCommand()
-    {
-        std::lock_guard<std::mutex> lock(command_mutex_);
-        if (command_expires_ != Clock::time_point{} && Clock::now() >= command_expires_)
-        {
-            publishCommand(0.0, 0.0);
-            RCLCPP_WARN(get_logger(), "Planner command expired, sent zero velocity");
-        }
-    }
-
-    void setCommand(double vx, double wz)
-    {
-        std::lock_guard<std::mutex> lock(command_mutex_);
-        if (!stopping_)
-            publishCommand(vx, wz);
-    }
-
     void publishCommand(double vx, double wz)
     {
         if (!std::isfinite(vx) || !std::isfinite(wz))
@@ -249,34 +240,72 @@ private:
             vx = 0.0;
             wz = 0.0;
         }
-        latest_command_vx_ = vx;
-        latest_command_wz_ = wz;
-        command_expires_ = (vx != 0.0 || wz != 0.0) ?
-            Clock::now() + std::chrono::duration_cast<Clock::duration>(
-                std::chrono::duration<double>(2.0 * planner_period_)) : Clock::time_point{};
-
         geometry_msgs::msg::TwistStamped message;
         message.header.stamp = now();
         message.header.frame_id = base_frame_;
         message.twist.linear.x = vx;
         message.twist.angular.z = wz;
         chassis_command_pub_->publish(message.twist);
+        last_published_vx_ = vx;
+        last_command_time_ = Clock::now();
         command_pub_->publish(message);
     }
 
-    void republishCommand()
+    void trackOnce()
     {
-        std::lock_guard<std::mutex> lock(command_mutex_);
-        if (stopping_ || command_expires_ == Clock::time_point{} ||
-            Clock::now() >= command_expires_)
+        std::optional<VelocitySample> sample;
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            sample = velocity_sample_;
+        }
+        std::unique_lock<std::mutex> input_lock(input_mutex_, std::defer_lock);
+        std::unique_lock<std::mutex> command_lock(command_mutex_, std::defer_lock);
+        std::lock(input_lock, command_lock);
+        if (stopping_ || !active_command_)
             return;
-        geometry_msgs::msg::TwistStamped message;
-        message.header.stamp = now();
-        message.header.frame_id = base_frame_;
-        message.twist.linear.x = latest_command_vx_;
-        message.twist.angular.z = latest_command_wz_;
-        chassis_command_pub_->publish(message.twist);
-        command_pub_->publish(message);
+
+        const auto wall_now = Clock::now();
+        auto &command = *active_command_;
+        if (wall_now >= command.expires || plan_revision_ != command.route_revision || !sample ||
+            wall_now - sample->received > std::chrono::duration<double>(max_state_age_) ||
+            wall_now - pose_received_ > std::chrono::duration<double>(max_pose_age_) ||
+            wall_now - map_received_ > std::chrono::duration<double>(max_map_age_) ||
+            !occupancy_grid_ || occupancy_grid_->frame_id != command.map->frameId())
+        {
+            active_command_.reset();
+            publishCommand(0.0, 0.0);
+            return;
+        }
+        input_lock.unlock();
+
+        double vx = command.plan->linear_velocity;
+        double wz = command.plan->angular_velocity;
+        if (command.plan->status == plan_manage::PlanStatus::Tracking)
+        {
+            plan_manage::PlanarRobotState state;
+            // Odometry may arrive before its matching localization transform.
+            if (sample->stamp.nanoseconds() > command.state.stamp_nanoseconds &&
+                makeRobotState(command.map->frameId(), *sample, state, 0.0))
+            {
+                command.state = state;
+                command.state_received = sample->received;
+            }
+            const auto execution_time = now().nanoseconds();
+            const double command_dt = last_command_time_ == Clock::time_point{} ?
+                command_repeat_period_ : std::clamp(std::chrono::duration<double>(
+                    wall_now - last_command_time_).count(), 0.0, 2.0 * command_repeat_period_);
+            if (wall_now - command.state_received > std::chrono::duration<double>(max_state_age_) ||
+                !plan_manager_->trackTrajectory(*command.plan, command.state, execution_time,
+                                                *command.map, last_published_vx_, command_dt, vx, wz))
+            {
+                active_command_.reset();
+                publishCommand(0.0, 0.0);
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                    "Trajectory expired or tracking command failed the clearance check");
+                return;
+            }
+        }
+        publishCommand(vx, wz);
     }
 
     void publishTrajectory(const poly_traj::Trajectory<3> *trajectory,
@@ -374,13 +403,13 @@ private:
     }
 
     bool makeRobotState(const std::string &map_frame, const VelocitySample &sample,
-                        plan_manage::PlanarRobotState &state)
+                        plan_manage::PlanarRobotState &state, double tf_timeout = 0.02)
     {
         try
         {
             // Localization publishes map -> odom in response to this same odometry sample.
             const auto transform = tf_buffer_.lookupTransform(
-                map_frame, base_frame_, sample.stamp, rclcpp::Duration::from_seconds(0.02));
+                map_frame, base_frame_, sample.stamp, rclcpp::Duration::from_seconds(tf_timeout));
             state.pose.position = {transform.transform.translation.x,
                                    transform.transform.translation.y};
             state.pose.yaw = tf2::getYaw(transform.transform.rotation);
@@ -395,16 +424,22 @@ private:
         }
         catch (const tf2::TransformException &error)
         {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                                 "Cannot transform base_link state into %s: %s",
-                                 map_frame.c_str(), error.what());
+            if (tf_timeout > 0.0)
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                     "Cannot transform base_link state into %s: %s",
+                                     map_frame.c_str(), error.what());
             return false;
         }
     }
 
     void stopPlanning(const std::shared_ptr<const esdf::OccupancyGrid2D> &grid)
     {
-        setCommand(0.0, 0.0);
+        {
+            std::lock_guard<std::mutex> lock(command_mutex_);
+            active_command_.reset();
+            if (!stopping_)
+                publishCommand(0.0, 0.0);
+        }
         if (grid && !grid->frame_id.empty())
             publishTrajectory(nullptr, grid->frame_id);
     }
@@ -435,6 +470,9 @@ private:
             {
                 plan_manager_->setMap(*grid);
                 installed_map_revision_ = map_revision;
+                std::lock_guard<std::mutex> lock(command_mutex_);
+                if (active_command_ && active_command_->map->frameId() == grid->frame_id)
+                    active_command_->map = plan_manager_->map();
             }
             catch (const std::exception &error)
             {
@@ -447,9 +485,9 @@ private:
 
         if (plan_revision != installed_plan_revision_ && pending_plan)
         {
+            stopPlanning(grid);
             if (!installPlan(*pending_plan, grid))
             {
-                stopPlanning(grid);
                 return;
             }
             installed_plan_revision_ = plan_revision;
@@ -537,9 +575,17 @@ private:
             stopPlanning(grid);
             return;
         }
-        setCommand(result.linear_velocity, result.angular_velocity);
-        publishTrajectory(result.status == plan_manage::PlanStatus::Tracking ?
-            &result.trajectory : nullptr, grid->frame_id);
+        const auto plan = std::make_shared<const plan_manage::PlanManagerResult>(std::move(result));
+        {
+            std::scoped_lock lock(input_mutex_, command_mutex_);
+            if (stopping_ || plan_revision_ != plan_revision)
+                return;
+            active_command_ = ActiveCommand{plan, plan_manager_->map(), plan_revision, state,
+                sample->received, finished + std::chrono::duration_cast<Clock::duration>(
+                    std::chrono::duration<double>(2.0 * planner_period_))};
+        }
+        publishTrajectory(plan->status == plan_manage::PlanStatus::Tracking ?
+            &plan->trajectory : nullptr, grid->frame_id);
     }
 
     std::unique_ptr<plan_manage::PlanManager> plan_manager_;
@@ -568,9 +614,9 @@ private:
     std::mutex state_mutex_;
     std::optional<VelocitySample> velocity_sample_;
     std::mutex command_mutex_;
-    Clock::time_point command_expires_{};
-    double latest_command_vx_ = 0.0;
-    double latest_command_wz_ = 0.0;
+    std::optional<ActiveCommand> active_command_;
+    double last_published_vx_ = 0.0;
+    Clock::time_point last_command_time_{};
     bool stopping_ = false;
 
     std::string route_id_;
@@ -588,7 +634,6 @@ private:
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr trajectory_pub_;
     rclcpp::CallbackGroup::SharedPtr planner_group_;
     rclcpp::TimerBase::SharedPtr planner_timer_;
-    rclcpp::TimerBase::SharedPtr command_watchdog_;
     rclcpp::TimerBase::SharedPtr command_repeat_timer_;
 };
 

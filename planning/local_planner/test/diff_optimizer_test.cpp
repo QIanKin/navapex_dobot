@@ -78,7 +78,26 @@ int main()
         }
         if (!check_replan)
             return true;
-        if (result.linear_velocity < 0.10 || std::abs(result.angular_velocity) > 1e-6)
+        const double preview = std::min(manager.params().tracking_preview_time,
+                                        result.validated_duration * 0.5);
+        const double expected_speed = result.trajectory.getVel(preview).x();
+        if (expected_speed <= 0.0 || std::abs(result.linear_velocity - expected_speed) > 1e-6 ||
+            std::abs(result.angular_velocity) > 1e-6)
+            return false;
+
+        double speed = 0.0;
+        double yaw_rate = 0.0;
+        constexpr double dt = 0.02;
+        const double max_delta = robot.limits().max_linear_acceleration * dt;
+        const auto &map = *manager.map();
+        if (!manager.trackTrajectory(result, state, state.stamp_nanoseconds + 500000000,
+                                     map, 0.0, dt, speed, yaw_rate) ||
+            std::abs(speed - max_delta) > 1e-6)
+            return false;
+        const auto expired_time = result.trajectory_start_nanoseconds +
+            static_cast<std::int64_t>((result.validated_duration + 0.01) * 1e9);
+        if (manager.trackTrajectory(result, state, expired_time, map, speed, dt, speed, yaw_rate) ||
+            speed != 0.0 || yaw_rate != 0.0)
             return false;
 
         const Eigen::Vector3d pose = result.trajectory.getPos(0.1);

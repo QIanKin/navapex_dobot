@@ -52,10 +52,14 @@ PlanManagerParams PlanManagerParams::fromJson(const std::string &path)
 
     const auto &control = json.at("control");
     params.control_period = control.value("period", params.control_period);
-    params.tracking_distance = control.value("tracking_distance", params.tracking_distance);
-    params.tracking_position_gain = control.value("tracking_position_gain", params.tracking_position_gain);
+    params.tracking_preview_time = control.value("tracking_preview_time", params.tracking_preview_time);
+    params.tracking_longitudinal_gain = control.value("tracking_longitudinal_gain",
+                                                       params.tracking_longitudinal_gain);
     params.tracking_lateral_gain = control.value("tracking_lateral_gain", params.tracking_lateral_gain);
-    params.max_linear_acceleration = control.value("max_acceleration", params.max_linear_acceleration);
+    params.tracking_yaw_gain = control.value("tracking_yaw_gain", params.tracking_yaw_gain);
+    params.replan_position_tolerance = control.value("replan_position_tolerance",
+                                                      params.replan_position_tolerance);
+    params.replan_yaw_tolerance = control.value("replan_yaw_tolerance", params.replan_yaw_tolerance);
     params.max_rotation_velocity = control.value("max_rotation_velocity", params.max_rotation_velocity);
     params.max_rotation_acceleration = control.value("max_rotation_acceleration",
                                                       params.max_rotation_acceleration);
@@ -65,8 +69,8 @@ PlanManagerParams PlanManagerParams::fromJson(const std::string &path)
 
     const double values[] = {params.lookahead_distance, params.waypoint_spacing, params.cruise_speed,
         params.position_tolerance, params.yaw_tolerance, params.start_yaw_tolerance,
-        params.control_period, params.tracking_distance, params.tracking_position_gain,
-        params.tracking_lateral_gain, params.max_linear_acceleration,
+        params.control_period, params.tracking_longitudinal_gain, params.tracking_lateral_gain,
+        params.tracking_yaw_gain, params.replan_position_tolerance, params.replan_yaw_tolerance,
         params.max_rotation_velocity, params.max_rotation_acceleration,
         params.heading_gain, params.stopped_velocity_tolerance};
     if (!std::all_of(std::begin(values), std::end(values),
@@ -76,6 +80,8 @@ PlanManagerParams PlanManagerParams::fromJson(const std::string &path)
         throw std::invalid_argument("rotate_threshold must be finite and no greater than pi");
     if (!std::isfinite(params.astar_search_radius) || params.astar_search_radius < 0.0)
         throw std::invalid_argument("astar_search_radius must be finite and non-negative");
+    if (!std::isfinite(params.tracking_preview_time) || params.tracking_preview_time < 0.0)
+        throw std::invalid_argument("tracking_preview_time must be finite and non-negative");
     return params;
 }
 
@@ -139,6 +145,7 @@ void PlanManager::reset()
     path_lengths_.clear();
     previous_trajectory_ = {};
     previous_start_nanoseconds_ = 0;
+    previous_validated_duration_ = 0.0;
     previous_aim_distance_ = 0.0;
     alignment_yaw_ = 0.0;
     goal_yaw_ = 0.0;
@@ -505,13 +512,14 @@ traj_opt::OptimizerResult PlanManager::optimizeToAim(
     return optimizer_.optimize(input);
 }
 
-bool PlanManager::commandIsClear(const traj_opt::Pose2D &pose, double speed, double yaw_rate) const
+bool PlanManager::commandIsClear(const traj_opt::Pose2D &pose, double speed, double yaw_rate,
+                                 const esdf::EsdfMap2D &map) const
 {
     const double duration = 2.0 * params_.control_period;
     const double center_offset = std::hypot(robot_model_.length() / 3.0, robot_model_.width() / 4.0);
     const double footprint_speed = std::abs(speed) + center_offset * std::abs(yaw_rate);
     const int steps = std::max(1, static_cast<int>(
-        std::ceil(2.0 * duration * footprint_speed / esdf_->resolution())));
+        std::ceil(2.0 * duration * footprint_speed / map.resolution())));
     for (int step = 0; step <= steps; ++step)
     {
         const double time = duration * step / steps;
@@ -522,85 +530,62 @@ bool PlanManager::commandIsClear(const traj_opt::Pose2D &pose, double speed, dou
         const double middle_yaw = pose.yaw + half_turn;
         const Eigen::Vector2d position = pose.position + travel *
             Eigen::Vector2d(std::cos(middle_yaw), std::sin(middle_yaw));
-        if (robot_model_.clearance(position, pose.yaw + 2.0 * half_turn, *esdf_).distance < 0.0)
+        if (robot_model_.clearance(position, pose.yaw + 2.0 * half_turn, map).distance < 0.0)
             return false;
     }
     return true;
 }
 
-void PlanManager::trackTrajectory(const traj_opt::OptimizerResult &plan, const traj_opt::Pose2D &pose,
-                                  bool touches_goal, PlanManagerResult &result) const
+bool PlanManager::trackTrajectory(const PlanManagerResult &plan, const PlanarRobotState &state,
+                                  std::int64_t now_nanoseconds, const esdf::EsdfMap2D &map,
+                                  double previous_speed, double command_dt,
+                                  double &speed, double &yaw_rate) const
 {
+    speed = 0.0;
+    yaw_rate = 0.0;
+    const auto &pose = state.pose;
+    if (plan.status != PlanStatus::Tracking || plan.trajectory.getPieceNum() == 0 ||
+        !pose.position.allFinite() || !std::isfinite(pose.yaw) ||
+        !std::isfinite(previous_speed) || !std::isfinite(command_dt) || command_dt < 0.0)
+        return false;
     const auto &trajectory = plan.trajectory;
-    constexpr double sample_step = 0.05;
-    double time = 0.0;
-    double distance = 0.0;
-    Eigen::Vector2d previous_position = trajectory.getPos(time).head<2>();
-    while (time < plan.validated_duration && distance < params_.tracking_distance)
-    {
-        const double next = std::min(time + sample_step, plan.validated_duration);
-        const Eigen::Vector2d next_position = trajectory.getPos(next).head<2>();
-        distance += (next_position - previous_position).norm();
-        previous_position = next_position;
-        time = next;
-    }
+    const double end = std::min(plan.validated_duration, trajectory.getTotalDuration());
+    const double time = (now_nanoseconds - plan.trajectory_start_nanoseconds) * 1e-9;
+    if (time < 0.0 || time >= end || state.stamp_nanoseconds > now_nanoseconds)
+        return false;
 
-    const Eigen::Vector3d desired = trajectory.getPos(time);
-    const Eigen::Vector3d velocity = trajectory.getVel(time);
+    // Align position feedback with the measurement, independently of feedforward preview.
+    const double feedback_time = std::clamp(
+        (state.stamp_nanoseconds - plan.trajectory_start_nanoseconds) * 1e-9, 0.0, time);
+    const double velocity_time = time + std::min(params_.tracking_preview_time, (end - time) * 0.5);
+    const Eigen::Vector3d desired = trajectory.getPos(feedback_time);
+    const Eigen::Vector3d velocity = trajectory.getVel(velocity_time);
+    const double velocity_yaw = trajectory.getPos(velocity_time).z();
+    if (!desired.allFinite() || !velocity.allFinite() || !std::isfinite(velocity_yaw))
+        return false;
     const Eigen::Vector2d error = desired.head<2>() - pose.position;
-    const double cosine = std::cos(pose.yaw);
-    const double sine = std::sin(pose.yaw);
-    const double forward_error = cosine * error.x() + sine * error.y();
-    const double lateral_error = -sine * error.x() + cosine * error.y();
-    const double error_squared = error.squaredNorm();
-    const double forward_velocity = std::cos(desired.z()) * velocity.x() +
-        std::sin(desired.z()) * velocity.y();
-    double bearing = std::atan2(error.y(), error.x()) - pose.yaw;
-    bearing = wrapAngle(bearing);
-    double speed = std::min(params_.cruise_speed, std::max(0.0, forward_velocity) +
-        params_.tracking_position_gain * std::max(0.0, forward_error));
-    if (touches_goal)
-    {
-        const double goal_distance = (path_.back().position - pose.position).norm();
-        speed = std::min(speed, std::sqrt(2.0 * params_.max_linear_acceleration *
-            std::max(0.0, goal_distance - params_.position_tolerance / 2.0)));
-    }
-    speed *= std::max(0.0, std::cos(bearing));
-    double yaw_rate = params_.tracking_lateral_gain * speed * lateral_error /
-        std::max(0.01, error_squared);
-    if (error_squared < 1e-6 || std::abs(bearing) > params_.rotate_threshold)
-    {
-        speed = 0.0;
-        yaw_rate = params_.heading_gain * bearing;
-    }
+    const Eigen::Vector2d body_error = Eigen::Rotation2Dd(-pose.yaw) * error;
+    const double yaw_error = wrapAngle(desired.z() - pose.yaw);
+    const double forward = std::max(0.0, Eigen::Vector2d(std::cos(velocity_yaw),
+        std::sin(velocity_yaw)).dot(velocity.head<2>()));
+    const double v = std::max(0.0, forward * std::max(0.0, std::cos(yaw_error)) +
+        params_.tracking_longitudinal_gain * body_error.x());
+    const double w = velocity.z() + params_.tracking_yaw_gain * std::sin(yaw_error) +
+        params_.tracking_lateral_gain * forward * body_error.y();
+    if (!std::isfinite(v) || !std::isfinite(w))
+        return false;
 
     const auto &limits = robot_model_.limits();
-    const double max_yaw_rate = std::min(params_.max_rotation_velocity, limits.max_angular_velocity);
-    const auto try_command = [&](double v, double w) {
-        // A common scale preserves the curvature when either command reaches its peak limit.
-        const double limited_v = std::clamp(v, 0.0, limits.max_linear_velocity);
-        const double limited_w = std::clamp(w, -max_yaw_rate, max_yaw_rate);
-        const double scale = std::min(v == 0.0 ? 1.0 : limited_v / v,
-                                      w == 0.0 ? 1.0 : limited_w / w);
-        if (!commandIsClear(pose, scale * v, scale * w))
-            return false;
-        result.linear_velocity = scale * v;
-        result.angular_velocity = scale * w;
-        return true;
-    };
-    if (try_command(speed, yaw_rate))
-        return;
-
-    const double near_time = std::min(params_.control_period, plan.validated_duration);
-    const Eigen::Vector3d near_velocity = trajectory.getVel(near_time);
-    const Eigen::Vector3d near_pose = trajectory.getPos(near_time);
-    const double near_speed = std::cos(near_pose.z()) * near_velocity.x() +
-        std::sin(near_pose.z()) * near_velocity.y();
-    if (!try_command(near_speed, near_velocity.z()))
-    {
-        result.status = PlanStatus::OptimizationFailed;
-        result.message = "Trajectory tracking command intersects the ESDF obstacle field";
-    }
+    const double last = std::clamp(previous_speed, 0.0, limits.max_linear_velocity);
+    const double delta = limits.max_linear_acceleration * command_dt;
+    const double limited_v = std::clamp(v, std::max(0.0, last - delta),
+                                        std::min(limits.max_linear_velocity, last + delta));
+    const double limited_w = std::clamp(w, -limits.max_angular_velocity, limits.max_angular_velocity);
+    if (!commandIsClear(pose, limited_v, limited_w, map))
+        return false;
+    speed = limited_v;
+    yaw_rate = limited_w;
+    return true;
 }
 
 PlanManagerResult PlanManager::update(const PlanarRobotState &state)
@@ -706,11 +691,26 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
         const double elapsed = static_cast<double>(state.stamp_nanoseconds - previous_start_nanoseconds_) *
             1e-9;
         const bool warm_start_valid = previous_trajectory_.getPieceNum() > 0 &&
-            elapsed >= 0.0 && elapsed < previous_trajectory_.getTotalDuration();
+            elapsed >= 0.0 && elapsed < previous_validated_duration_;
         if (warm_start_valid)
         {
-            optimized = optimizeToAim(state, result.lookahead, touches_goal,
-                                      makeWarmStartSeed(state, aim_distance, elapsed));
+            PlanarRobotState boundary = state;
+            const Eigen::Vector3d reference = previous_trajectory_.getPos(elapsed);
+            if ((reference.head<2>() - state.pose.position).norm() <=
+                    params_.replan_position_tolerance &&
+                std::abs(wrapAngle(reference.z() - state.pose.yaw)) <= params_.replan_yaw_tolerance)
+            {
+                const Eigen::Vector3d velocity = previous_trajectory_.getVel(elapsed);
+                const Eigen::Vector3d acceleration = previous_trajectory_.getAcc(elapsed);
+                const Eigen::Vector2d heading(std::cos(reference.z()), std::sin(reference.z()));
+                boundary.pose = {reference.head<2>(), unwrapAngle(reference.z(), state.pose.yaw)};
+                boundary.linear_velocity = heading.dot(velocity.head<2>());
+                boundary.angular_velocity = velocity.z();
+                boundary.linear_acceleration = heading.dot(acceleration.head<2>());
+                boundary.angular_acceleration = acceleration.z();
+            }
+            optimized = optimizeToAim(boundary, result.lookahead, touches_goal,
+                                      makeWarmStartSeed(boundary, aim_distance, elapsed));
         }
 
         if (!optimized.success())
@@ -750,16 +750,23 @@ PlanManagerResult PlanManager::update(const PlanarRobotState &state)
         }
 
         result.status = PlanStatus::Tracking;
-        trackTrajectory(optimized, state.pose, touches_goal, result);
-        if (result.status == PlanStatus::OptimizationFailed)
+        result.trajectory = std::move(optimized.trajectory);
+        result.trajectory_start_nanoseconds = state.stamp_nanoseconds;
+        result.validated_duration = optimized.validated_duration;
+        if (!trackTrajectory(result, state, state.stamp_nanoseconds, *esdf_,
+                             state.linear_velocity, params_.control_period,
+                             result.linear_velocity, result.angular_velocity))
         {
             previous_trajectory_ = {};
+            result.trajectory = {};
+            result.status = PlanStatus::OptimizationFailed;
+            result.message = "Trajectory tracking command failed the ESDF clearance check";
             return result;
         }
 
-        result.trajectory = optimized.trajectory;
-        previous_trajectory_ = std::move(optimized.trajectory);
-        previous_start_nanoseconds_ = state.stamp_nanoseconds;
+        previous_trajectory_ = result.trajectory;
+        previous_start_nanoseconds_ = result.trajectory_start_nanoseconds;
+        previous_validated_duration_ = result.validated_duration;
         previous_aim_distance_ = aim_distance;
         return result;
     }

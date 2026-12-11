@@ -6,7 +6,7 @@
   "limits": {
     "min_linear_velocity": -0.25,
     "max_linear_velocity": 0.5,
-    "linear_acceleration": 1.0,
+    "max_linear_acceleration": 1.0,
     "angular_velocity": 1.0,
     "angular_acceleration": 1.5,
     "centripetal_acceleration": 1.0

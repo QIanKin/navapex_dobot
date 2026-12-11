@@ -1,6 +1,6 @@
 #include "optimizer_interface.hpp"
 
-#include "optimizer/ddr_opt/include/ddr/ddr_optimizer.hpp"
+#include "optimizer/diff_opt/include/diff/diff_optimizer.hpp"
 #include "../robot_model/robot_model.hpp"
 
 #include <filesystem>
@@ -20,17 +20,17 @@ std::filesystem::path defaultConfigPath(const char *file, const char *relative)
 OptimizerInterface::OptimizerInterface(const std::string &parameter_path,
                                        const std::string &robot_model_path)
     : params_(OptimizerParams::fromJson(parameter_path.empty() ?
-          defaultConfigPath(__FILE__, "config/ddr.json").string() : parameter_path))
+          defaultConfigPath(__FILE__, "config/diff.json").string() : parameter_path))
 {
     const std::string model_path = robot_model_path.empty() ?
         defaultConfigPath(__FILE__, "../robot_model/config/robot.json").string() : robot_model_path;
-    optimizer_ = std::make_unique<ddr::DDROptimizer>(
+    optimizer_ = std::make_unique<diff::DiffOptimizer>(
         params_, robot_model::RectangleModel::fromJson(model_path));
 }
 
 OptimizerInterface::OptimizerInterface(OptimizerParams params, robot_model::RectangleModel robot)
     : params_(std::move(params)),
-      optimizer_(std::make_unique<ddr::DDROptimizer>(params_, std::move(robot)))
+      optimizer_(std::make_unique<diff::DiffOptimizer>(params_, std::move(robot)))
 {
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../esdf/esdf_map_2d.hpp"
+#include "../robot_model/robot_model.hpp"
 #include "../traj_opt/optimizer_interface.hpp"
 
 #include <Eigen/Core>
@@ -36,11 +37,12 @@ struct PlanManagerParams
     double tracking_distance = 0.25;
     double tracking_position_gain = 1.5;
     double tracking_lateral_gain = 2.0;
+    double max_linear_acceleration = 0.4;
     double max_rotation_velocity = 1.0;
     double max_rotation_acceleration = 1.5;
     double heading_gain = 0.8;
     double stopped_velocity_tolerance = 0.1;
-    double astar_clearance_margin = 0.05;
+    double astar_search_radius = 0.25;
 
     static PlanManagerParams fromJson(const std::string &path = {});
 };
@@ -65,7 +67,7 @@ struct PlanManagerResult
     double angular_velocity = 0.0;
     bool segment_complete = false;
     traj_opt::Pose2D lookahead;
-    traj_opt::DDRTrajectory trajectory;
+    poly_traj::Trajectory<3> trajectory;
 };
 
 // ROS-free segment tracker. The caller supplies a path and the latest planar
@@ -131,7 +133,7 @@ private:
     std::string path_frame_;
     std::vector<traj_opt::Pose2D> path_;
     std::vector<double> path_lengths_;
-    traj_opt::DDRTrajectory previous_trajectory_;
+    poly_traj::Trajectory<3> previous_trajectory_;
     std::int64_t previous_start_nanoseconds_ = 0;
     double previous_aim_distance_ = 0.0;
     double alignment_yaw_ = 0.0;

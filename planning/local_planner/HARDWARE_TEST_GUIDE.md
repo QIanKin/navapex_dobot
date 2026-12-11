@@ -69,7 +69,7 @@ ros2 launch navapex_local_planner_ros navapex_navigation.launch.py \
   trajectory_visualization_period:=0.1
 ```
 
-Launch 启动 Rover 定位、局部高程图、调度器和 DDR 局部规划器。局部规划器默认以 10 Hz 更新底盘速度指令。地图文件 `tmp/local_rviz/map.pcd` 的 SHA-256 应为 `75bdbbb18845ca96ff02509a18ca891b013bb712e69c9fe172008bd2beb50486`。`pose_z_offset` 和障碍高度可在启动命令中覆盖。
+Launch 启动 Rover 定位、局部高程图、调度器和 Diff 局部规划器。局部规划器默认以 10 Hz 重新规划，并以 50 Hz 重发最新底盘速度指令。地图文件 `tmp/local_rviz/map.pcd` 的 SHA-256 应为 `75bdbbb18845ca96ff02509a18ca891b013bb712e69c9fe172008bd2beb50486`。`pose_z_offset` 和障碍高度可在启动命令中覆盖。
 
 检查更新后的 FAST-LIO 速度输出和规划器换算到 `base_link` 的反馈。
 

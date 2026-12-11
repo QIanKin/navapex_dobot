@@ -40,8 +40,6 @@ using RouteSegment = schedule_scheduler::msg::RouteSegment;
 struct VelocitySample
 {
     geometry_msgs::msg::Twist velocity;
-    double linear_acceleration = 0.0;
-    double angular_acceleration = 0.0;
     rclcpp::Time stamp;
     Clock::time_point received{};
 };
@@ -59,7 +57,7 @@ public:
         const std::string config = share + "/config/";
         const std::string planner_config = declare_parameter(
             "planner_config", config + "plan_manager.json");
-        const std::string optimizer_config = declare_parameter("optimizer_config", config + "ddr.json");
+        const std::string optimizer_config = declare_parameter("optimizer_config", config + "diff.json");
         const std::string robot_config = declare_parameter("robot_model_config", config + "robot.json");
         plan_manager_ = std::make_unique<plan_manage::PlanManager>(
             planner_config, optimizer_config, robot_config);
@@ -72,12 +70,14 @@ public:
         const std::string odometry_topic = declare_parameter("odometry_topic", "/Odometry");
         base_frame_ = declare_parameter("base_frame", "base_link");
         planner_period_ = declare_parameter("planner_period", 0.1);
+        command_repeat_period_ = declare_parameter("command_repeat_period", 0.02);
         trajectory_visualization_period_ = declare_parameter("trajectory_visualization_period", 0.1);
         max_pose_age_ = declare_parameter("max_pose_age", 0.5);
         max_map_age_ = declare_parameter("max_map_age", 1.0);
         max_state_age_ = declare_parameter("max_state_age", 0.5);
         if (base_frame_.empty() || command_topic.empty() || odometry_topic.empty() ||
             !std::isfinite(planner_period_) || planner_period_ <= 0.0 ||
+            !std::isfinite(command_repeat_period_) || command_repeat_period_ <= 0.0 ||
             !std::isfinite(trajectory_visualization_period_) || trajectory_visualization_period_ <= 0.0 ||
             !std::isfinite(max_pose_age_) || max_pose_age_ <= 0.0 ||
             !std::isfinite(max_map_age_) || max_map_age_ <= 0.0 ||
@@ -110,9 +110,14 @@ public:
             std::bind(&LocalPlannerNode::planOnce, this), planner_group_);
         command_watchdog_ = create_wall_timer(planner_period,
             std::bind(&LocalPlannerNode::expireCommand, this));
+        const auto command_repeat_period = std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(command_repeat_period_));
+        command_repeat_timer_ = create_wall_timer(command_repeat_period,
+            std::bind(&LocalPlannerNode::republishCommand, this));
 
-        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, command output %s, velocity feedback %s",
-                    planner_period_ * 1000.0, command_topic.c_str(), odometry_topic.c_str());
+        RCLCPP_INFO(get_logger(), "Planner period %.0f ms, command repeat %.0f ms, output %s, velocity feedback %s",
+                    planner_period_ * 1000.0, command_repeat_period_ * 1000.0,
+                    command_topic.c_str(), odometry_topic.c_str());
     }
 
     void stop()
@@ -209,13 +214,6 @@ private:
                     sample.received - previous.received).count();
                 if (receive_gap <= max_state_age_ && dt <= 0.0)
                     return;
-                if (receive_gap <= max_state_age_ && dt > 1e-4 && dt <= max_state_age_)
-                {
-                    sample.linear_acceleration = 0.5 * (previous.linear_acceleration +
-                        (vx - previous.velocity.linear.x) / dt);
-                    sample.angular_acceleration = 0.5 * (previous.angular_acceleration +
-                        (wz - previous.velocity.angular.z) / dt);
-                }
             }
             velocity_sample_ = sample;
         }
@@ -251,6 +249,8 @@ private:
             vx = 0.0;
             wz = 0.0;
         }
+        latest_command_vx_ = vx;
+        latest_command_wz_ = wz;
         command_expires_ = (vx != 0.0 || wz != 0.0) ?
             Clock::now() + std::chrono::duration_cast<Clock::duration>(
                 std::chrono::duration<double>(2.0 * planner_period_)) : Clock::time_point{};
@@ -264,15 +264,30 @@ private:
         command_pub_->publish(message);
     }
 
-    void publishTrajectory(const traj_opt::DDRTrajectory *trajectory,
+    void republishCommand()
+    {
+        std::lock_guard<std::mutex> lock(command_mutex_);
+        if (stopping_ || command_expires_ == Clock::time_point{} ||
+            Clock::now() >= command_expires_)
+            return;
+        geometry_msgs::msg::TwistStamped message;
+        message.header.stamp = now();
+        message.header.frame_id = base_frame_;
+        message.twist.linear.x = latest_command_vx_;
+        message.twist.angular.z = latest_command_wz_;
+        chassis_command_pub_->publish(message.twist);
+        command_pub_->publish(message);
+    }
+
+    void publishTrajectory(const poly_traj::Trajectory<3> *trajectory,
                            const std::string &frame_id)
     {
         nav_msgs::msg::Path path;
         path.header.stamp = now();
         path.header.frame_id = frame_id;
-        if (trajectory && !trajectory->empty() && !frame_id.empty())
+        if (trajectory && trajectory->getPieceNum() > 0 && !frame_id.empty())
         {
-            const double duration = trajectory->duration();
+            const double duration = trajectory->getTotalDuration();
             if (std::isfinite(duration) && duration > 0.0)
             {
                 const int intervals = std::max(1, static_cast<int>(std::ceil(
@@ -281,13 +296,13 @@ private:
                 for (int index = 0; index <= intervals; ++index)
                 {
                     const double time = duration * index / intervals;
-                    const auto sample = trajectory->sample(time);
+                    const Eigen::Vector3d sample = trajectory->getPos(time);
                     geometry_msgs::msg::PoseStamped pose;
                     pose.header = path.header;
-                    pose.pose.position.x = sample.pose.position.x();
-                    pose.pose.position.y = sample.pose.position.y();
-                    pose.pose.orientation.z = std::sin(sample.pose.yaw * 0.5);
-                    pose.pose.orientation.w = std::cos(sample.pose.yaw * 0.5);
+                    pose.pose.position.x = sample.x();
+                    pose.pose.position.y = sample.y();
+                    pose.pose.orientation.z = std::sin(sample.z() * 0.5);
+                    pose.pose.orientation.w = std::cos(sample.z() * 0.5);
                     path.poses.push_back(std::move(pose));
                 }
             }
@@ -298,7 +313,9 @@ private:
     bool installPlan(const RoutePlan &plan,
                      const std::shared_ptr<const esdf::OccupancyGrid2D> &grid)
     {
-        if (plan.status != RoutePlan::READY)
+        // READY in the source scheduler and ACTIVE in older generated headers
+        // share status value zero, which also preserves playback of recorded plans.
+        if (plan.status != 0)
         {
             route_active_ = false;
             route_segments_.clear();
@@ -370,8 +387,9 @@ private:
 
             state.linear_velocity = sample.velocity.linear.x;
             state.angular_velocity = sample.velocity.angular.z;
-            state.linear_acceleration = sample.linear_acceleration;
-            state.angular_acceleration = sample.angular_acceleration;
+            // FAST-LIO /Odometry supplies twist, not acceleration. Keep the
+            // Diff boundary acceleration at zero instead of differentiating
+            // noisy 10 Hz velocity samples.
             state.stamp_nanoseconds = sample.stamp.nanoseconds();
             return true;
         }
@@ -530,6 +548,7 @@ private:
 
     std::string base_frame_;
     double planner_period_ = 0.1;
+    double command_repeat_period_ = 0.02;
     double trajectory_visualization_period_ = 0.1;
     double max_pose_age_ = 0.5;
     double max_map_age_ = 1.0;
@@ -550,6 +569,8 @@ private:
     std::optional<VelocitySample> velocity_sample_;
     std::mutex command_mutex_;
     Clock::time_point command_expires_{};
+    double latest_command_vx_ = 0.0;
+    double latest_command_wz_ = 0.0;
     bool stopping_ = false;
 
     std::string route_id_;
@@ -568,6 +589,7 @@ private:
     rclcpp::CallbackGroup::SharedPtr planner_group_;
     rclcpp::TimerBase::SharedPtr planner_timer_;
     rclcpp::TimerBase::SharedPtr command_watchdog_;
+    rclcpp::TimerBase::SharedPtr command_repeat_timer_;
 };
 
 } // namespace navapex::local_planner::ros2_adapter

@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <stdexcept>
@@ -36,16 +37,13 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
     {
         const auto &v = json.at("weights");
         params.weight_time = v.value("time", params.weight_time);
-        params.weight_smoothness = v.value("smoothness", params.weight_smoothness);
         params.weight_obstacle = v.value("obstacle", params.weight_obstacle);
         params.weight_obstacle_soft = v.value("obstacle_soft", params.weight_obstacle_soft);
-        params.weight_velocity = v.value("velocity", params.weight_velocity);
-        params.weight_acceleration = v.value("acceleration", params.weight_acceleration);
-        params.weight_angular_velocity = v.value("angular_velocity", params.weight_angular_velocity);
-        params.weight_angular_acceleration = v.value(
-            "angular_acceleration", params.weight_angular_acceleration);
-        params.weight_centripetal_acceleration = v.value(
-            "centripetal_acceleration", params.weight_centripetal_acceleration);
+        params.weight_swarm = v.value("swarm", params.weight_swarm);
+        params.weight_smoothness = v.value("smoothness", params.weight_smoothness);
+        params.weight_feasibility = v.value("feasibility", params.weight_feasibility);
+        params.weight_kinematics = v.value("kinematics", params.weight_kinematics);
+        params.weight_sqrvariance = v.value("sqrvariance", params.weight_sqrvariance);
     }
     if (json.contains("collision"))
     {
@@ -53,7 +51,22 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
         params.collision_clearance = v.value("clearance", params.collision_clearance);
         params.collision_soft_clearance = v.value("soft_clearance", params.collision_soft_clearance);
         params.collision_soft_scale = v.value("soft_scale", params.collision_soft_scale);
-        params.penalty_smoothing = v.value("penalty_smoothing", params.penalty_smoothing);
+    }
+    if (json.contains("limits"))
+    {
+        const auto &v = json.at("limits");
+        params.max_velocity = v.value("velocity", params.max_velocity);
+        params.max_acceleration = v.value("acceleration", params.max_acceleration);
+        params.max_angular_velocity = v.value("angular_velocity", params.max_angular_velocity);
+        params.max_angular_acceleration = v.value(
+            "angular_acceleration", params.max_angular_acceleration);
+    }
+    if (json.contains("swarm"))
+    {
+        const auto &v = json.at("swarm");
+        params.swarm_clearance = v.value("clearance", params.swarm_clearance);
+        params.swarm_penalty_scale = v.value("penalty_scale", params.swarm_penalty_scale);
+        params.swarm_validation_scale = v.value("validation_scale", params.swarm_validation_scale);
     }
     if (json.contains("validation"))
     {
@@ -64,31 +77,13 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
             "angular_velocity_tolerance", params.angular_velocity_tolerance);
         params.angular_acceleration_tolerance = v.value(
             "angular_acceleration_tolerance", params.angular_acceleration_tolerance);
-        params.centripetal_acceleration_tolerance = v.value(
-            "centripetal_acceleration_tolerance", params.centripetal_acceleration_tolerance);
+        params.trajectory_check_ratio = v.value(
+            "trajectory_check_ratio", params.trajectory_check_ratio);
     }
-    if (json.contains("optimization"))
-    {
-        const auto &v = json.at("optimization");
-        params.min_pieces = v.value("min_pieces", params.min_pieces);
-        params.max_pieces = v.value("max_pieces", params.max_pieces);
-        params.integration_intervals = v.value("integration_intervals", params.integration_intervals);
-        params.dynamic_penalty_smoothing = v.value(
-            "dynamic_penalty_smoothing", params.dynamic_penalty_smoothing);
-        params.max_alm_iterations = v.value("max_alm_iterations", params.max_alm_iterations);
-        params.max_retries = v.value("max_retries", params.max_retries);
-        params.min_piece_duration = v.value("min_piece_duration", params.min_piece_duration);
-        params.seed_piece_length = v.value("seed_piece_length", params.seed_piece_length);
-        params.collision_sample_step = v.value("collision_sample_step", params.collision_sample_step);
-        params.trajectory_integration_step = v.value(
-            "trajectory_integration_step", params.trajectory_integration_step);
-        params.endpoint_tolerance = v.value("endpoint_tolerance", params.endpoint_tolerance);
-        params.endpoint_penalty_initial = v.value(
-            "endpoint_penalty_initial", params.endpoint_penalty_initial);
-        params.endpoint_penalty_growth = v.value(
-            "endpoint_penalty_growth", params.endpoint_penalty_growth);
-        params.endpoint_penalty_max = v.value("endpoint_penalty_max", params.endpoint_penalty_max);
-    }
+    if (json.contains("integration_intervals"))
+        params.integration_intervals = json.at("integration_intervals").get<int>();
+    if (json.contains("max_attempts"))
+        params.max_attempts = json.at("max_attempts").get<int>();
     if (json.contains("esdf"))
     {
         const auto &v = json.at("esdf");
@@ -97,28 +92,29 @@ OptimizerParams OptimizerParams::fromJson(const std::string &path)
     }
 
     const double nonnegative[] = {
-        params.weight_time, params.weight_smoothness, params.weight_obstacle,
-        params.weight_obstacle_soft, params.weight_velocity, params.weight_acceleration,
-        params.weight_angular_velocity, params.weight_angular_acceleration,
-        params.weight_centripetal_acceleration, params.collision_clearance,
-        params.collision_soft_clearance, params.collision_soft_scale,
-        params.penalty_smoothing, params.dynamic_penalty_smoothing,
-        params.velocity_tolerance, params.acceleration_tolerance,
-        params.angular_velocity_tolerance, params.angular_acceleration_tolerance,
-        params.centripetal_acceleration_tolerance};
-    for (double value : nonnegative)
-        if (!std::isfinite(value) || value < 0.0)
-            throw std::invalid_argument("Optimizer weights and clearances must be finite and nonnegative");
+        params.weight_time, params.weight_obstacle, params.weight_obstacle_soft,
+        params.weight_swarm, params.weight_smoothness, params.weight_feasibility,
+        params.weight_kinematics, params.weight_sqrvariance, params.collision_clearance,
+        params.collision_soft_clearance, params.swarm_clearance, params.velocity_tolerance,
+        params.acceleration_tolerance, params.angular_velocity_tolerance,
+        params.angular_acceleration_tolerance};
+    if (!std::all_of(std::begin(nonnegative), std::end(nonnegative), [](double value) {
+            return std::isfinite(value) && value >= 0.0;
+        }))
+        throw std::invalid_argument("Optimizer weights, clearances, and tolerances must be finite and nonnegative");
 
-    if (params.solver_mem_size < 3 || params.solver_max_iterations < 1 || params.solver_past < 0 ||
-        params.solver_max_linesearch < 1 || params.min_pieces < 2 ||
-        params.max_pieces < params.min_pieces || params.integration_intervals < 2 ||
-        params.max_alm_iterations < 1 || params.max_retries < 0 ||
-        params.min_piece_duration <= 0.0 || params.seed_piece_length <= 0.0 ||
-        params.collision_sample_step <= 0.0 ||
-        params.trajectory_integration_step <= 0.0 || params.endpoint_tolerance <= 0.0 ||
-        params.endpoint_penalty_initial <= 0.0 || params.endpoint_penalty_growth <= 1.0 ||
-        params.endpoint_penalty_max < params.endpoint_penalty_initial)
+    const double positive[] = {
+        params.solver_g_epsilon, params.solver_delta, params.solver_min_step,
+        params.solver_max_step, params.solver_f_dec_coeff, params.solver_s_curv_coeff,
+        params.solver_xtol, params.collision_soft_scale, params.max_velocity,
+        params.max_acceleration, params.max_angular_velocity,
+        params.max_angular_acceleration, params.swarm_penalty_scale,
+        params.swarm_validation_scale, params.trajectory_check_ratio};
+    if (!std::all_of(std::begin(positive), std::end(positive), [](double value) {
+            return std::isfinite(value) && value > 0.0;
+        }) || params.trajectory_check_ratio > 1.0 ||
+        params.solver_mem_size < 3 || params.solver_max_iterations < 1 || params.solver_past < 0 ||
+        params.solver_max_linesearch < 1 || params.integration_intervals < 2 || params.max_attempts < 1)
         throw std::invalid_argument("Invalid optimizer limits or iteration settings");
 
     return params;

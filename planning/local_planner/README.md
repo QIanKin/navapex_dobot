@@ -6,15 +6,15 @@ This library accepts a plain 2D occupancy grid, start and goal states, and an op
 
 ## Map input
 
-Build `esdf::OccupancyGrid2D` from `/perception/local_costmap`. Copy the occupancy grid frame and timestamp, resolution, width, height, origin pose, and data. The current perception output uses `local_terrain`, a 0.05 m resolution, identity grid rotation, and row-major `data[y * width + x]`. Interpret `0` as free, `100` as occupied, and `-1` as unknown. The shipped `ddr.json` treats unknown cells as free in the local planner. Set `esdf.unknown_is_occupied` to `true` to block them.
+Build `esdf::OccupancyGrid2D` from `/perception/local_costmap`. Copy the occupancy grid frame and timestamp, resolution, width, height, origin pose, and data. The current perception output uses `local_terrain`, a 0.05 m resolution, identity grid rotation, and row-major `data[y * width + x]`. Interpret `0` as free, `100` as occupied, and `-1` as unknown. The shipped `diff.json` treats unknown cells as free in the local planner. Set `esdf.unknown_is_occupied` to `true` to block them.
 
 The raw `GridMap` elevation layers and the derived `OccupancyGrid` are different inputs. This planner builds its ESDF from the derived 2D occupancy grid because that message already applies the elevation obstacle threshold, neighborhood edge checks, and gap filling configured by the perception package.
 
 ## Robot and trajectory
 
-The default footprint is the approved 0.90 m by 0.50 m rectangle. Six circles tile the rectangle in a 3 by 2 arrangement. Each circle radius is the half-diagonal of its tile, so the union covers the rectangle conservatively. L-BFGS uses a low-temperature conservative soft minimum of the six ESDF clearances, while final validation uses the actual minimum clearance.
+The default footprint is the approved 0.90 m by 0.50 m rectangle. Six circles tile the rectangle in a 3 by 2 arrangement. Each circle radius is the half-diagonal of its tile, so the union covers the rectangle conservatively. The optimizer queries each circle independently. Every circle inside the hard or soft clearance band contributes its own cost and analytic gradient. Final validation uses the actual minimum clearance.
 
-DDR-opt parameterizes yaw and signed traveled distance as a two-dimensional MINCO trajectory. World x and y are recovered by integrating `s_dot * [cos(yaw), sin(yaw)]`. Thus the optimized motion has zero lateral velocity by construction. Endpoint position uses an augmented-Lagrangian constraint. The local MINCO and L-BFGS utilities, time transformation, collision interpolation, and trajectory checking follow the supplied NavApex references.
+DiffPlanner parameterizes `(x, y, yaw)` with a three-dimensional quintic MINCO trajectory. Its L-BFGS time transformation, smoothness, time, obstacle, soft-obstacle, spacing, kinematic, feasibility, collision interpolation, and trajectory acceptance logic follow the supplied NavApex reference. The rectangle footprint evaluates all six circle clearances and accumulates every active hard and soft obstacle penalty.
 
 ## Build
 
@@ -25,13 +25,13 @@ cmake --build build/local_planner -j
 
 Include `traj_opt/optimizer_interface.hpp` and link `NavapexLocalPlanner::Core`. The public call is `OptimizerInterface::optimize(const OptimizerInput &)`. The start and goal poses locate the `base_link` origin in the ESDF frame, currently `local_terrain`. Seed points use that same frame. Linear velocities are body-forward speeds and angular velocities are yaw rates. The communication layer converts the incoming `base_link` state into the occupancy grid frame before calling the optimizer.
 
-The optimizer weights, solver settings, seed piece spacing, and collision sampling interval live in `traj_opt/config/ddr.json`. Robot dimensions, motion limits, and circle smoothing live in `robot_model/config/robot.json`.
+The optimizer weights and solver settings live in `traj_opt/config/diff.json`. Robot dimensions, motion limits, and circle smoothing live in `robot_model/config/robot.json`.
 
-Local A* uses half the configured robot width plus `local.astar_clearance_margin` from `plan_manage/config/plan_manager.json`. The default width and margin give a 0.30 m search radius. DDR validates trajectories against the six-circle footprint.
+Local A* uses `local.astar_search_radius` from `plan_manage/config/plan_manager.json`. The default is the rectangle half-width, 0.25 m. DiffPlanner validates trajectories against the six-circle footprint.
 
 ## Full navigation launch
 
-`navapex_local_planner_ros/navapex_navigation.launch.py` starts the Rover localization launch, local elevation map, multi-floor scheduler, and DDR local planner. The launch defaults to the PCD referenced by `planning/schedule/map/stairs.yaml`. In this checkout that is `tmp/local_rviz/map.pcd`. The same file's SHA-256 matches the map hash recorded in `stairs.yaml`.
+`navapex_local_planner_ros/navapex_navigation.launch.py` starts the Rover localization launch, local elevation map, scheduler, and Diff local planner. The launch defaults to the PCD referenced by `planning/schedule/map/stairs.yaml`. In this checkout that is `tmp/local_rviz/map.pcd`. The same file's SHA-256 matches the map hash recorded in `stairs.yaml`.
 
 Build FAST-LIO, the scheduler and the ROS planner adapter using the [hardware test guide](HARDWARE_TEST_GUIDE.md). The planner uses the velocity fields added to FAST-LIO odometry.
 
@@ -45,4 +45,4 @@ For custom goals, publish a `geometry_msgs/msg/PoseStamped` on `/goal_pose` usin
 
 The scheduler transforms the timestamped FAST-LIO `body` pose to `base_link` through TF before floor selection. The local planner transforms each route segment from `map` to the costmap frame `local_terrain`, then plans with the `base_link` pose and keeps the segment's XY path and final yaw. It transforms the `/Odometry` twist from `body` to the `base_link` origin and uses the pose TF at the same odometry timestamp. FAST-LIO publishes the filter's linear velocity rotated into `body` and the scan-end gyroscope measurement with the estimated bias removed.
 
-The node publishes `geometry_msgs/msg/Twist` to `/planner/vel_cmd` every planning cycle, by default 10 Hz. It sends zero on invalid or stale planning inputs, trajectory validation failure and route completion. A watchdog sends zero if a nonzero command expires, and the node sends zero before normal ROS shutdown. The stamped diagnostics remain on `/local_planner/cmd_vel` and `/local_planner/measured_velocity`.
+The planner computes commands every 100 ms by default and republishes the latest command to `/planner/vel_cmd` every 20 ms. Output has peak speed limits and no acceleration slew limit. It sends zero on invalid or stale planning inputs, trajectory validation failure and route completion. A watchdog sends zero if a nonzero command expires, and the node sends zero before normal ROS shutdown. The stamped diagnostics remain on `/local_planner/cmd_vel` and `/local_planner/measured_velocity`.

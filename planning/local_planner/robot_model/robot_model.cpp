@@ -95,6 +95,7 @@ RectangleModel::RectangleModel(RectangleModelConfig config)
     : length_(config.length), width_(config.width),
       circle_softmin_temperature_(config.circle_softmin_temperature),
       circle_radius_(std::hypot(config.length / 6.0, config.width / 4.0)),
+      enclosing_radius_(0.0),
       limits_(config.limits)
 {
     if (!std::isfinite(length_) || length_ <= 0.0 || !std::isfinite(width_) || width_ <= 0.0 ||
@@ -121,6 +122,8 @@ RectangleModel::RectangleModel(RectangleModelConfig config)
             circle_centers_[index++] = {x, y};
         }
     }
+    for (const auto &center : circle_centers_)
+        enclosing_radius_ = std::max(enclosing_radius_, center.norm() + circle_radius_);
 }
 
 RectangleModel RectangleModel::fromJson(const std::string &path)
@@ -161,11 +164,41 @@ FootprintClearance RectangleModel::clearanceSmooth(const Eigen::Vector2d &positi
                     circle_softmin_temperature_);
 }
 
+std::array<FootprintClearance, 6> RectangleModel::circleClearancesSmooth(
+    const Eigen::Vector2d &position, double yaw, const esdf::EsdfMap2D &esdf) const
+{
+    std::array<FootprintClearance, 6> clearances;
+    for (std::size_t index = 0; index < circle_centers_.size(); ++index)
+    {
+        const auto distance = circleDistance(position, yaw, circle_centers_[index],
+                                              circle_radius_, esdf, true);
+        clearances[index].distance = distance.value;
+        clearances[index].pose_gradient << distance.gradient, distance.yaw_gradient;
+        clearances[index].nearest_circle = static_cast<int>(index);
+    }
+    return clearances;
+}
+
 FootprintClearance RectangleModel::clearance(const Eigen::Vector2d &position, double yaw,
                                               const esdf::EsdfMap2D &esdf) const
 {
     return evaluate(circle_centers_, circle_radius_, position, yaw, esdf, false,
                     circle_softmin_temperature_);
+}
+
+std::array<FootprintClearance, 6> RectangleModel::circleClearances(
+    const Eigen::Vector2d &position, double yaw, const esdf::EsdfMap2D &esdf) const
+{
+    std::array<FootprintClearance, 6> clearances;
+    for (std::size_t index = 0; index < circle_centers_.size(); ++index)
+    {
+        const auto distance = circleDistance(position, yaw, circle_centers_[index],
+                                              circle_radius_, esdf, false);
+        clearances[index].distance = distance.value;
+        clearances[index].pose_gradient << distance.gradient, distance.yaw_gradient;
+        clearances[index].nearest_circle = static_cast<int>(index);
+    }
+    return clearances;
 }
 
 } // namespace navapex::local_planner::robot_model

@@ -1,13 +1,13 @@
 #pragma once
 
 #include "../../esdf/esdf_map_2d.hpp"
-#include "../../robot_model/robot_model.hpp"
 
 #include <string>
 
 namespace navapex::local_planner::traj_opt
 {
 
+// DiffPlanner's optimizer configuration, kept independent of ROS.
 struct OptimizerParams
 {
     int solver_mem_size = 16;
@@ -24,44 +24,41 @@ struct OptimizerParams
     int solver_abs_curv_cond = 1;
 
     double weight_time = 10.0;
-    double weight_smoothness = 1.0;
     double weight_obstacle = 100000.0;
     double weight_obstacle_soft = 3000.0;
-    double weight_velocity = 10000.0;
-    double weight_acceleration = 10000.0;
-    double weight_angular_velocity = 10000.0;
-    double weight_angular_acceleration = 10000.0;
-    double weight_centripetal_acceleration = 10000.0;
+    double weight_swarm = 10000.0;
+    double weight_smoothness = 1.0;
+    double weight_feasibility = 10000.0;
+    double weight_kinematics = 10000.0;
+    double weight_sqrvariance = 10000.0;
 
     double collision_clearance = 0.10;
     double collision_soft_clearance = 0.20;
     double collision_soft_scale = 0.05;
-    double penalty_smoothing = 0.02;
-    double dynamic_penalty_smoothing = 0.002;
 
-    double velocity_tolerance = 0.20;
-    double acceleration_tolerance = 0.50;
-    double angular_velocity_tolerance = 0.50;
-    double angular_acceleration_tolerance = 0.50;
-    double centripetal_acceleration_tolerance = 0.20;
+    double max_velocity = 0.22;
+    double max_acceleration = 0.40;
+    double max_angular_velocity = 1.0;
+    double max_angular_acceleration = 1.5;
 
-    int min_pieces = 2;
-    int max_pieces = 12;
+    double swarm_clearance = 0.0;
+    double swarm_penalty_scale = 1.5;
+    double swarm_validation_scale = 1.25;
+
+    double velocity_tolerance = 0.5;
+    double acceleration_tolerance = 0.5;
+    double angular_velocity_tolerance = 0.5;
+    double angular_acceleration_tolerance = 0.5;
+
     int integration_intervals = 12;
-    int max_alm_iterations = 5;
-    int max_retries = 2;
-    double min_piece_duration = 0.08;
-    double seed_piece_length = 0.30;
-    double collision_sample_step = 0.025;
-    double trajectory_integration_step = 0.01;
-    double endpoint_tolerance = 0.03;
-    double endpoint_penalty_initial = 10000.0;
-    double endpoint_penalty_growth = 10.0;
-    double endpoint_penalty_max = 1e8;
+    int max_attempts = 3;
+    // DiffPlanner checks the first half of a nonterminal trajectory. The local
+    // robot configuration adds the previously requested validation margin.
+    double trajectory_check_ratio = 0.7;
 
     esdf::EsdfConfig esdf;
 
-    static OptimizerParams fromJson(const std::string &path);
+    static OptimizerParams fromJson(const std::string &path = {});
 };
 
 } // namespace navapex::local_planner::traj_opt

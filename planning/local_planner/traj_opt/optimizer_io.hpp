@@ -1,7 +1,6 @@
 #pragma once
 
 #include "../esdf/esdf_map_2d.hpp"
-#include "../robot_model/robot_model.hpp"
 #include "utils/poly_traj_utils.hpp"
 
 #include <Eigen/Core>
@@ -19,57 +18,42 @@ struct Pose2D
     double yaw = 0.0;
 };
 
-struct DifferentialDriveState
+struct TrajectoryBoundary
 {
-    Pose2D pose;
-    double linear_velocity = 0.0;
-    double angular_velocity = 0.0;
-    double linear_acceleration = 0.0;
-    double angular_acceleration = 0.0;
+    Eigen::Vector3d q = Eigen::Vector3d::Zero();
+    Eigen::Vector3d dq = Eigen::Vector3d::Zero();
+    Eigen::Vector3d ddq = Eigen::Vector3d::Zero();
+
+    Eigen::Matrix3d matrix() const
+    {
+        Eigen::Matrix3d state;
+        state << q, dq, ddq;
+        return state;
+    }
 };
 
+struct NeighborTrajectory
+{
+    int robot_id = -1;
+    double start_time = 0.0;
+    double clearance = 0.15;
+    poly_traj::Trajectory<3> trajectory;
+};
+
+// ROS-free optimizer input. Position and yaw use map-frame coordinates.
+// The x/y derivatives are world-frame derivatives, matching the Diff MINCO state.
 struct OptimizerInput
 {
-    DifferentialDriveState start;
-    DifferentialDriveState goal;
-    std::string frame_id;
-    std::vector<Eigen::Vector2d> seed_path;
-    // Optional yaw seed parallel to seed_path. Empty means infer yaw from path tangents.
-    std::vector<double> seed_yaws;
+    TrajectoryBoundary start;
+    TrajectoryBoundary goal;
+    Eigen::Matrix3Xd inner_points{3, 0};
+    Eigen::VectorXd durations;
     std::shared_ptr<const esdf::EsdfMap2D> esdf;
-    // Optional positive duration per piece, including the piece from the last seed point to the goal.
-    std::vector<double> seed_durations;
-    bool touches_goal = true;
-    double min_validation_duration = 0.0;
-};
-
-struct TrajectorySample
-{
-    Pose2D pose;
-    double linear_velocity = 0.0;
-    double angular_velocity = 0.0;
-    double linear_acceleration = 0.0;
-    double angular_acceleration = 0.0;
-};
-
-class DDRTrajectory
-{
-public:
-    DDRTrajectory() = default;
-    DDRTrajectory(poly_traj::Trajectory<2> sigma, Pose2D start_pose,
-                  double integration_step);
-
-    bool empty() const noexcept { return sigma_.getPieceNum() == 0; }
-    double duration() const noexcept { return sigma_.getTotalDuration(); }
-    const poly_traj::Trajectory<2> &sigmaTrajectory() const noexcept { return sigma_; }
-    TrajectorySample sample(double time) const;
-
-private:
-    Eigen::Vector2d integratePosition(double time) const;
-
-    poly_traj::Trajectory<2> sigma_;
-    Pose2D start_pose_;
-    double integration_step_ = 0.01;
+    std::vector<NeighborTrajectory> neighbors;
+    double start_time = 0.0;
+    int robot_id = 0;
+    std::string frame_id;
+    bool touches_goal = false;
 };
 
 enum class OptimizationStatus
@@ -77,7 +61,6 @@ enum class OptimizationStatus
     Success,
     InvalidInput,
     SolverFailure,
-    EndpointConstraintFailure,
     Collision,
     DynamicInfeasible
 };
@@ -86,9 +69,8 @@ struct OptimizerResult
 {
     OptimizationStatus status = OptimizationStatus::InvalidInput;
     std::string message;
-    DDRTrajectory trajectory;
+    poly_traj::Trajectory<3> trajectory;
     double final_cost = 0.0;
-    double endpoint_error = 0.0;
     int solver_iterations = 0;
     double validated_duration = 0.0;
 

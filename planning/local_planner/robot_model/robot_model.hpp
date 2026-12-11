@@ -47,6 +47,7 @@ public:
     double length() const noexcept { return length_; }
     double width() const noexcept { return width_; }
     double circleRadius() const noexcept { return circle_radius_; }
+    double radius() const noexcept { return enclosing_radius_; }
     const RobotLimits &limits() const noexcept { return limits_; }
     const std::array<Eigen::Vector2d, 6> &circleCenters() const noexcept
     {
@@ -56,15 +57,20 @@ public:
     // The smooth minimum is conservative and has an analytic gradient for L-BFGS.
     FootprintClearance clearanceSmooth(const Eigen::Vector2d &position, double yaw,
                                       const esdf::EsdfMap2D &esdf) const;
+    std::array<FootprintClearance, 6> circleClearancesSmooth(
+        const Eigen::Vector2d &position, double yaw, const esdf::EsdfMap2D &esdf) const;
     // Validation uses the actual nearest of the six circles.
     FootprintClearance clearance(const Eigen::Vector2d &position, double yaw,
                                  const esdf::EsdfMap2D &esdf) const;
+    std::array<FootprintClearance, 6> circleClearances(
+        const Eigen::Vector2d &position, double yaw, const esdf::EsdfMap2D &esdf) const;
 
 private:
     double length_;
     double width_;
     double circle_softmin_temperature_;
     double circle_radius_;
+    double enclosing_radius_;
     RobotLimits limits_;
     std::array<Eigen::Vector2d, 6> circle_centers_;
 };

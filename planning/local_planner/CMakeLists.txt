@@ -9,10 +9,9 @@ add_library(navapex_local_planner_core
     esdf/esdf_map_2d.cpp
     robot_model/robot_model.cpp
     plan_manage/plan_manager.cpp
-    traj_opt/optimizer_io.cpp
     traj_opt/optimizer_interface.cpp
     traj_opt/params/optimizer_params.cpp
-    traj_opt/optimizer/ddr_opt/src/ddr_optimizer.cpp)
+    traj_opt/optimizer/diff_opt/src/diff_optimizer.cpp)
 add_library(NavapexLocalPlanner::Core ALIAS navapex_local_planner_core)
 
 target_compile_features(navapex_local_planner_core PUBLIC cxx_std_17)
@@ -33,8 +32,8 @@ endif()
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     include(CTest)
     if(BUILD_TESTING)
-        add_executable(ddr_optimizer_test test/ddr_optimizer_test.cpp)
-        target_link_libraries(ddr_optimizer_test PRIVATE NavapexLocalPlanner::Core)
-        add_test(NAME ddr_optimizer_test COMMAND ddr_optimizer_test)
+        add_executable(diff_optimizer_test test/diff_optimizer_test.cpp)
+        target_link_libraries(diff_optimizer_test PRIVATE NavapexLocalPlanner::Core)
+        add_test(NAME diff_optimizer_test COMMAND diff_optimizer_test)
     endif()
 endif()

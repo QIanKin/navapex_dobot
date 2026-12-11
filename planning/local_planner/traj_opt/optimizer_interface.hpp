@@ -2,6 +2,7 @@
 
 #include "optimizer_io.hpp"
 #include "params/optimizer_params.hpp"
+#include "../robot_model/robot_model.hpp"
 
 #include <memory>
 #include <string>
@@ -9,9 +10,9 @@
 namespace navapex::local_planner::traj_opt
 {
 
-namespace ddr
+namespace diff
 {
-class DDROptimizer;
+class DiffOptimizer;
 }
 
 // ROS-free public entry point. Construct once and pass a fresh map/state input
@@ -29,7 +30,7 @@ public:
 
 private:
     OptimizerParams params_;
-    std::unique_ptr<ddr::DDROptimizer> optimizer_;
+    std::unique_ptr<diff::DiffOptimizer> optimizer_;
 };
 
 } // namespace navapex::local_planner::traj_opt

@@ -59,6 +59,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument("command_topic", default_value="/planner/vel_cmd"),
         DeclareLaunchArgument("odometry_topic", default_value="/Odometry"),
+        DeclareLaunchArgument("command_repeat_period", default_value="0.02"),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(localization_launch),
             launch_arguments={
@@ -107,6 +108,8 @@ def generate_launch_description():
                 "odometry_topic": LaunchConfiguration("odometry_topic"),
                 "base_frame": "base_link",
                 "planner_period": 0.1,
+                "command_repeat_period": ParameterValue(
+                    LaunchConfiguration("command_repeat_period"), value_type=float),
                 "trajectory_visualization_period": ParameterValue(
                     trajectory_visualization_period, value_type=float),
             }],
